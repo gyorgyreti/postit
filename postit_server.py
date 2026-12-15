@@ -62,7 +62,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 10
+VERSION = 11
 
 IS_MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)  # telepített (PyInstallerrel csomagolt) változat
@@ -94,9 +94,11 @@ SYNC_FILE = os.path.join(DATA_DIR, "sync.json")             # szinkron állapota
 TOKEN_FILE = os.path.join(DATA_DIR, "google_token.json")    # bejelentkezés (Windowson DPAPI, Macen Keychain)
 CLIENT_FILE = os.path.join(DATA_DIR, "google_client.json")  # a Google Cloud Console-ból letöltött OAuth-kliens
 
-# Közös tartalom (szinkronizálódik) és saját megjelenés (gépenként külön; új cetlinél kiinduló érték)
+# Közös tartalom és közös megjelenés (szinkronizálódik, külön időbélyeggel: updated / look_updated).
+# A hely (x, y) gépenként külön marad (más a képernyő); új cetlinél a létrehozó gépé a kiinduló érték.
 CONTENT_KEYS = ("text", "done")
-LOOK_KEYS = ("color", "x", "y", "w", "h", "rotation", "opacity", "font_size", "topmost")
+SHARED_LOOK_KEYS = ("color", "w", "h", "rotation", "opacity", "font_size", "topmost")
+LOOK_KEYS = SHARED_LOOK_KEYS + ("x", "y")
 TOMBSTONE_DAYS = 90  # ennyi ideig emlékszünk egy törlésre (hogy egy másik gép ne hozza vissza)
 
 # Átkattintható mód: ennyire halványodnak el a post-itek, és ekkora lyuk nyílik az egér körül
@@ -357,6 +359,10 @@ class Store:
                 except (TypeError, ValueError):
                     note["updated"] = 0.0
                 note["by"] = str(item.get("by") or "")
+                try:
+                    note["look_updated"] = float(item.get("look_updated") or 0)
+                except (TypeError, ValueError):
+                    note["look_updated"] = 0.0
                 self.notes[nid] = note
         except Exception:
             log_exception(*sys.exc_info())
@@ -408,10 +414,13 @@ class Store:
             changes = clean(data)
             if any(note.get(k) != v for k, v in changes.items()):
                 content = any(k in CONTENT_KEYS and note.get(k) != v for k, v in changes.items())
+                look = any(k in SHARED_LOOK_KEYS and note.get(k) != v for k, v in changes.items())
                 note.update(changes)
                 if content:
                     self._touch(note)
-                self._changed(nid, notify, content)
+                if look:
+                    note["look_updated"] = round(time.time(), 3)
+                self._changed(nid, notify, content or look)
             return dict(note)
 
     def update_all(self, data):
@@ -438,7 +447,8 @@ class Store:
             out = {nid: {"deleted": True, "updated": t} for nid, t in self.deleted.items()}
             for nid, n in self.notes.items():
                 out[nid] = {"text": n["text"], "done": n["done"], "updated": n.get("updated", 0.0),
-                            "by": n.get("by", ""), "look": {k: n[k] for k in LOOK_KEYS}}
+                            "by": n.get("by", ""), "look": {k: n[k] for k in LOOK_KEYS},
+                            "look_updated": n.get("look_updated", 0.0)}
             return out
 
     def apply_remote(self, entries):
@@ -448,9 +458,10 @@ class Store:
         with self.lock:
             for nid, e in entries.items():
                 cur = self.notes.get(nid)
-                cur_t = cur.get("updated", 0.0) if cur else self.deleted.get(nid, 0.0)
-                if e["updated"] < cur_t:
-                    continue
+                if e.get("deleted") or cur is None:
+                    cur_t = cur.get("updated", 0.0) if cur else self.deleted.get(nid, 0.0)
+                    if e["updated"] < cur_t:
+                        continue
                 if e.get("deleted"):
                     self.deleted[nid] = e["updated"]
                     if cur is not None:
@@ -459,14 +470,21 @@ class Store:
                     continue
                 self.deleted.pop(nid, None)
                 done = bool(e["done"])
-                if cur is None:  # új cetli egy másik gépről: az ottani megjelenéssel indul
+                lu = float(e.get("look_updated") or 0)
+                if cur is None:  # új cetli egy másik gépről: az ottani megjelenéssel (és hellyel) indul
                     cur = dict(DEFAULTS)
                     cur.update(clean(e.get("look") or {}))
-                    cur["id"] = nid
-                    cur["visible"] = not done
+                    cur.update(id=nid, visible=not done, look_updated=lu)
                     self.notes[nid] = cur
-                elif cur["done"] != done:  # másik gépen lett kész / visszavonva
-                    cur["visible"] = not done
+                else:
+                    if lu >= cur.get("look_updated", 0.0):  # közös megjelenés (a hely nem)
+                        shared = {k: v for k, v in clean(e.get("look") or {}).items() if k in SHARED_LOOK_KEYS}
+                        cur.update(shared, look_updated=max(lu, cur.get("look_updated", 0.0)))
+                    if e["updated"] < cur.get("updated", 0.0):  # helyben frissebb a tartalom: marad
+                        changed.append(nid)
+                        continue
+                    if cur["done"] != done:  # másik gépen lett kész / visszavonva
+                        cur["visible"] = not done
                 cur.update(text=str(e["text"]), done=done, updated=e["updated"], by=str(e.get("by", "")))
                 changed.append(nid)
             self._save_meta()
@@ -1978,16 +1996,27 @@ def merge_notes(local, remote, now=None):
             win = theirs
         else:
             win = mine if mine["updated"] > theirs["updated"] else theirs
+            if not mine.get("deleted") and not theirs.get("deleted"):
+                # a tartalom és a közös megjelenés külön nyer (egyenlőségnél a távoli)
+                look = mine if mine.get("look_updated", 0) > theirs.get("look_updated", 0) else theirs
+                if look is not win:
+                    win = dict(win, look=look.get("look", {}), look_updated=look.get("look_updated", 0))
         if win.get("deleted") and win["updated"] < cutoff:
             continue
         out[nid] = win
-        if win is theirs and (mine is None or _content(mine) != _content(theirs)):
-            to_local[nid] = theirs
+        if win is not mine and (mine is None or _content(mine) != _content(win)
+                                or _shared_look(mine) != _shared_look(win)):
+            to_local[nid] = win
     return out, to_local
 
 
 def _content(e):
     return (bool(e.get("deleted")), e.get("text"), bool(e.get("done")))
+
+
+def _shared_look(e):
+    look = e.get("look") or {}
+    return tuple(look.get(k) for k in SHARED_LOOK_KEYS)
 
 
 def clean_remote(doc):
@@ -2005,8 +2034,13 @@ def clean_remote(doc):
             out[nid] = {"deleted": True, "updated": t}
         else:
             look = e.get("look") if isinstance(e.get("look"), dict) else {}
+            try:
+                lu = float(e.get("look_updated") or 0)
+            except (TypeError, ValueError):
+                lu = 0.0
             out[nid] = {"text": str(e.get("text") or ""), "done": bool(e.get("done")), "updated": t,
-                        "by": str(e.get("by") or ""), "look": {k: v for k, v in look.items() if k in LOOK_KEYS}}
+                        "by": str(e.get("by") or ""), "look": {k: v for k, v in look.items() if k in LOOK_KEYS},
+                        "look_updated": lu}
     return out
 
 
@@ -2049,7 +2083,9 @@ class Syncer(threading.Thread):
     UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
     SCOPE_DRIVE = "https://www.googleapis.com/auth/drive.appdata"
     FILE_NAME = "postit.json"
-    POLL = 60  # másodpercenként rákérdez, változott-e a távoli fájl (ez egy apró kérés)
+    # ennyi másodpercenként rákérdez, változott-e a távoli fájl: egyetlen apró kérés (gépenként óránként
+    # 360), ami messze a Drive kvótája alatt van; letöltés csak akkor, ha a fájl tényleg változott
+    POLL = 10
 
     def __init__(self, store):
         super().__init__(daemon=True)
@@ -2330,12 +2366,12 @@ class Syncer(threading.Thread):
 
     # --- ütemezés ---
     def mark_dirty(self):
-        """Helyi tartalmi változás: pár másodperc múlva (gépelés közben legfeljebb 15 mp-enként) feltölt."""
+        """Helyi változás: 1 másodperc múlva (folyamatos gépelés közben legfeljebb 5 mp-enként) feltölt."""
         now = time.time()
         with self.tlock:
             if not self.dirty:
                 self.dirty, self.dirty_since = True, now
-            self.next_at = min(now + 3, max(self.dirty_since + 15, now))
+            self.next_at = min(now + 1, max(self.dirty_since + 5, now))
         self.wake.set()
 
     def kick(self):

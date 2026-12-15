@@ -421,7 +421,7 @@ function showSync(s) {
     line('Töltsd be a Google Cloud Console-ból letöltött google_client.json fájlt (README: „Szinkron Google-fiókkal”).');
   } else if (!s.signed_in) {
     if (s.need_relogin) line('A Google-hozzáférés lejárt vagy visszavonták – jelentkezz be újra.', 'bad');
-    line('A cetlik szövege a Google Drive-od rejtett alkalmazásmappájába kerül, így minden gépeden ugyanazok lesznek. A hely, méret és szín gépenként külön marad. Minden Google-fióknak külön cetlijei vannak; most a fiók nélküli, helyi cetlik látszanak.');
+    line('A cetlik szövege a Google Drive-od rejtett alkalmazásmappájába kerül, így minden gépeden ugyanazok lesznek. A szín, méret és forgatás is közös, a cetlik helye viszont gépenként külön marad. Minden Google-fióknak külön cetlijei vannak; most a fiók nélküli, helyi cetlik látszanak.');
   } else {
     const who = document.createElement('b'); who.textContent = s.email || 'Google-fiók';
     if (Date.now() < justSignedIn) {

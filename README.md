@@ -133,9 +133,12 @@ vezérlőből vagy a tálcaikonról lehet. A beállítás a `settings.json`-ba m
 
 ## Szinkron Google-fiókkal
 
-A cetlik szövege és „kész” állapota szinkronban van a gépeid között. A hely, a méret, a szín, a forgatás
-és a láthatóság gépenként külön marad (más a laptop és az otthoni monitor képernyője). Ha egy cetli
-először jelenik meg egy gépen, az eredeti gép megjelenésével indul.
+A cetlik szövege, „kész” állapota, színe, mérete, forgatása, betűmérete, átlátszósága és „mindig
+felül” beállítása szinkronban van a gépeid között. A **hely** és a láthatóság gépenként külön marad
+(más a gépek képernyője: pl. 4 monitor és egy laptop). Ha egy cetli először jelenik meg egy gépen, az
+eredeti gépen elfoglalt helyén indul; ha az ott nem látszana, a képernyő közepére kerül. A szöveg
+és a megjelenés külön szinkronizálódik: ha az egyik gépen írsz, a másikon közben átszínezed, mindkettő
+megmarad.
 
 - Az adatok a saját Google Drive-od **rejtett alkalmazásmappájába** kerülnek (`postit.json`). Ezt a
   Drive felületén nem látod, és a program semmi mást nem lát a Drive-odból (`drive.appdata` jogosultság).
@@ -143,8 +146,9 @@ először jelenik meg egy gépen, az eredeti gép megjelenésével indul.
 - Ha ugyanazt a cetlit két gépen is módosítod, a később módosított változat marad meg. A törlés is
   szinkronizálódik (90 napig emlékszik rá: ha egy gép ennél tovább ki van kapcsolva, a rajta lévő
   régi cetli visszajöhet).
-- Helyi módosítás után pár másodpercen belül feltölt, percenként megnézi, változott-e valami, és
-  a gép feloldásakor is szinkronizál. Ha nincs internet, később újrapróbálja.
+- Helyi módosítás után kb. 1 másodpercen belül feltölt, 10 másodpercenként megnézi, változott-e
+  valami (ez egyetlen apró kérés, messze a Google kvótája alatt), és a gép feloldásakor is
+  szinkronizál. Ha nincs internet, később újrapróbálja.
 - A bejelentkezés (`google_token.json`) Windows-titkosítással (DPAPI) van mentve: csak a te Windows-
   felhasználód tudja visszafejteni. Kijelentkezéskor csak erről a gépről törlődik; a Google-nél
   nem vonja vissza a hozzáférést, mert az a fiók többi gépén is leállítaná a szinkront (teljes
