@@ -47,6 +47,20 @@ jobs:
       - name: Ikon
         run: python packaging/make_icon.py
 
+      - name: Google-kliens (a GOOGLE_CLIENT_JSON titkos beállításból)
+        env:
+          GOOGLE_CLIENT_JSON: ${{ secrets.GOOGLE_CLIENT_JSON }}
+        run: |
+          if [ -z "$GOOGLE_CLIENT_JSON" ]; then
+            echo "::warning title=Google-kliens::nincs GOOGLE_CLIENT_JSON titkos beállítás – a programban kézzel kell betölteni a google_client.json-t"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/client"
+          printf '%s' "$GOOGLE_CLIENT_JSON" > "$RUNNER_TEMP/client/google_client.json"
+          # ellenőrzés a program saját szabályával (a tartalmát nem írjuk ki)
+          python3 -c 'import json,sys; sys.path.insert(0, "."); import postit_server as p; c, err = p.Syncer.check_client(json.load(open(sys.argv[1]))); sys.exit(0 if c else "GOOGLE_CLIENT_JSON hibás: " + err)' "$RUNNER_TEMP/client/google_client.json"
+          echo "POSTIT_CLIENT_JSON=$RUNNER_TEMP/client/google_client.json" >> "$GITHUB_ENV"
+
       - name: Post-it.app
         run: pyinstaller --noconfirm --distpath dist --workpath build/pyi packaging/postit.spec
 
@@ -58,7 +72,12 @@ jobs:
           SETTINGS=$(curl -sf http://127.0.0.1:8765/api/settings)
           HK=$(echo "$SETTINGS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hotkey_status"])')
           NOTES=$(curl -sf http://127.0.0.1:8765/api/notes | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["notes"]))')
-          echo "::notice title=Próbaindítás (${{ matrix.arch }})::fut: $VERSION · cetlik: $NOTES · gyorsbillentyűk: $HK"
+          GOOGLE=$(curl -sf http://127.0.0.1:8765/api/sync | python3 -c 'import json,sys; print("beépítve" if json.load(sys.stdin)["configured"] else "nincs beépítve")')
+          echo "::notice title=Próbaindítás (${{ matrix.arch }})::fut: $VERSION · cetlik: $NOTES · gyorsbillentyűk: $HK · Google-kliens: $GOOGLE"
+          if [ -n "$POSTIT_CLIENT_JSON" ] && [ "$GOOGLE" != "beépítve" ]; then
+            echo "::error title=Google-kliens::a google_client.json nem került be a programba"
+            exit 1
+          fi
           sleep 3
           screencapture -x screen.png || true
           curl -sf -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8765/api/shutdown || true

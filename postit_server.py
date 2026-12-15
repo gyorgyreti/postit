@@ -61,7 +61,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 7
+VERSION = 8
 
 IS_MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)  # telepített (PyInstallerrel csomagolt) változat
@@ -2684,27 +2684,27 @@ class Handler(BaseHTTPRequestHandler):
             ok, msg = False, "A szinkron nem érhető el."
         else:
             try:
-                email = SYNC.finish_login(get("code"), get("state"))
+                SYNC.finish_login(get("code"), get("state"))
             except NeedRetry as exc:  # a Drive-jog elkérése még egyszer, ugyanattól a fióktól
-                self.send_response(302)
-                self.send_header("Location", exc.url)
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
+                return self._redirect(exc.url)
             except (ValueError, AuthExpired, HttpError, OSError) as exc:
                 ok, msg = False, "A bejelentkezés nem sikerült: " + (exc.detail() if isinstance(exc, HttpError) else str(exc))
-            else:
-                ok, msg = True, "Sikeres bejelentkezés" + (": " + email if email else "") + ". A szinkron elindult."
+            else:  # siker: vissza a vezérlőbe, ott egy pipa jelzi
+                return self._redirect("/#signed-in")
         import html
         page = ("<!DOCTYPE html><meta charset='utf-8'><title>Post-it – Google-fiók</title>"
-                "%s<body style='font:16px Segoe UI,sans-serif;background:#f4f2ee;color:#2b2a28;"
+                "<body style='font:16px Segoe UI,sans-serif;background:#f4f2ee;color:#2b2a28;"
                 "display:grid;place-items:center;height:90vh'><div style='background:#fff;padding:28px 36px;"
-                "border-radius:12px;border:1px solid #e4e0d8;max-width:520px'><p style='font-size:18px'>%s %s</p>"
-                "<p><a href='/#sync'>Vissza a vezérlőbe</a></p></div>"
-                % ("<meta http-equiv='refresh' content='2;url=/#sync'>" if ok else "",
-                   "✓" if ok else "⚠", html.escape(msg)))
+                "border-radius:12px;border:1px solid #e4e0d8;max-width:520px'><p style='font-size:18px'>⚠ %s</p>"
+                "<p><a href='/#sync'>Vissza a vezérlőbe</a></p></div>" % html.escape(msg))
         self._send(200, body=page.encode("utf-8"), ctype="text/html; charset=utf-8")
+
+    def _redirect(self, url):
+        self.send_response(302)
+        self.send_header("Location", url)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_PATCH(self):
         if not self._guard():

@@ -8,10 +8,20 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 with open(os.path.join(ROOT, "postit_server.py"), encoding="utf-8") as f:
     VERSION = re.search(r"^VERSION = (\d+)", f.read(), re.M).group(1)
 
+# A Google-kliens (google_client.json) nincs a tárolóban. Ha a POSTIT_CLIENT_JSON környezeti változó egy
+# ilyen fájlra mutat (a GitHub az építéskor a GOOGLE_CLIENT_JSON titkos beállításból írja ki), beépül a
+# programba, így a felhasználónak nem kell betöltenie.
+datas = [(os.path.join(ROOT, "index.html"), ".")]
+client = os.environ.get("POSTIT_CLIENT_JSON", "")
+if client and os.path.exists(client):
+    if os.path.basename(client) != "google_client.json":
+        raise SystemExit("POSTIT_CLIENT_JSON: a fájl neve google_client.json legyen")
+    datas.append((client, "."))
+
 a = Analysis(
     [os.path.join(ROOT, "postit_server.py")],
     pathex=[ROOT],
-    datas=[(os.path.join(ROOT, "index.html"), ".")],  # a google_client.json szándékosan nincs benne
+    datas=datas,
     excludes=["tkinter"],
 )
 pyz = PYZ(a.pure)

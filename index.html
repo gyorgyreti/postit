@@ -56,6 +56,7 @@
   .sp-sync p { margin: 0 0 8px; color: var(--muted); line-height: 1.4; }
   .sp-sync p b { color: var(--ink); font-weight: 600; }
   .sp-sync .bad { color: var(--danger); }
+  .sp-sync .ok-mark { color: #2e9e5b; font-weight: 700; margin-right: 4px; }
   .sp-sync .btns { display: flex; gap: 6px; flex-wrap: wrap; }
   .sp-sync button { font-size: 13px; padding: 5px 10px; }
   .sp-sync code { font-size: 12px; background: #f3f1ec; padding: 1px 4px; border-radius: 4px; }
@@ -407,6 +408,7 @@ function fmtTime(t) {
   const hm = d.toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit' });
   return d.toDateString() === now.toDateString() ? 'ma ' + hm : d.toLocaleDateString('hu-HU') + ' ' + hm;
 }
+let justSignedIn = 0;
 function showSync(s) {
   if (!s) return;
   const t = document.getElementById('syncText');
@@ -422,6 +424,9 @@ function showSync(s) {
     line('A cetlik szövege a Google Drive-od rejtett alkalmazásmappájába kerül, így minden gépeden ugyanazok lesznek. A hely, méret és szín gépenként külön marad. Minden Google-fióknak külön cetlijei vannak; most a fiók nélküli, helyi cetlik látszanak.');
   } else {
     const who = document.createElement('b'); who.textContent = s.email || 'Google-fiók';
+    if (Date.now() < justSignedIn) {
+      const ok = document.createElement('span'); ok.className = 'ok-mark'; ok.textContent = '✓'; t.append(ok);
+    }
     t.append('Bejelentkezve: ', who); t.append(document.createElement('br'));
     if (s.busy) line('Szinkronizálás…');
     else if (s.error) line(s.error, 'bad');
@@ -457,7 +462,8 @@ document.getElementById('btnLogout').onclick = async () => {
   try { showSync(await api('POST', '/api/sync/logout', {})); refresh(); }
   catch (e) { setStatus(false, 'Nem sikerült'); }
 };
-if (location.hash === '#sync') {  // bejelentkezés után ide jövünk vissza: mutassuk az állapotot
+if (location.hash === '#sync' || location.hash === '#signed-in') {  // bejelentkezés után ide jövünk vissza
+  if (location.hash === '#signed-in') justSignedIn = Date.now() + 6000;  // rövid zöld pipa a sikerhez
   panel.hidden = false;
   history.replaceState(null, '', location.pathname);
 }

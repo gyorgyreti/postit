@@ -177,9 +177,14 @@ töröld az alkalmazást és a `~/Library/Application Support/Post-it` mappát.
 
 ### Szinkron Macen
 
-⚙ Beállítások → **google_client.json betöltése…** → válaszd ki ugyanazt a fájlt, amit Windowson
-használsz (pl. AirDrop-pal vagy e-mailben átküldve), majd **Bejelentkezés Google-lel**. A
-bejelentkezés a macOS kulcskarikájába kerül.
+⚙ Beállítások → **Bejelentkezés Google-lel**. A bejelentkezés a macOS kulcskarikájába kerül.
+
+A Google-kliens a telepítőbe van építve: a GitHub az építéskor a tároló **GOOGLE_CLIENT_JSON**
+titkos beállításából teszi bele (tároló → *Settings → Secrets and variables → Actions*; értéke a
+`google_client.json` teljes tartalma). Így a kód nyilvános maradhat, a kulcs nincs benne. Ha ez a
+beállítás hiányzik, a programban megjelenik a **google_client.json betöltése…** gomb, és a fájlt
+kézzel kell betölteni. (Asztali programnál a Google szerint ez a kulcs nem igazi titok: aki kibányássza
+a telepítőből, más cetlijeihez és Drive-jához akkor sem fér hozzá.)
 
 ### Eltérések a Windowsos változattól
 
