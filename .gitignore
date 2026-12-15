@@ -1,0 +1,14 @@
+# Személyes adatok – nem kerülnek a tárolóba
+notes.json
+notes.json.tmp
+settings.json
+postit.log
+
+# Python
+__pycache__/
+*.pyc
+
+# Build
+build/
+dist/
+*.spec
