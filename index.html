@@ -419,7 +419,7 @@ function showSync(s) {
     line('Töltsd be a Google Cloud Console-ból letöltött google_client.json fájlt (README: „Szinkron Google-fiókkal”).');
   } else if (!s.signed_in) {
     if (s.need_relogin) line('A Google-hozzáférés lejárt vagy visszavonták – jelentkezz be újra.', 'bad');
-    line('A cetlik szövege a Google Drive-od rejtett alkalmazásmappájába kerül, így minden gépeden ugyanazok lesznek. A hely, méret és szín gépenként külön marad.');
+    line('A cetlik szövege a Google Drive-od rejtett alkalmazásmappájába kerül, így minden gépeden ugyanazok lesznek. A hely, méret és szín gépenként külön marad. Minden Google-fióknak külön cetlijei vannak; most a fiók nélküli, helyi cetlik látszanak.');
   } else {
     const who = document.createElement('b'); who.textContent = s.email || 'Google-fiók';
     t.append('Bejelentkezve: ', who); t.append(document.createElement('br'));
@@ -453,7 +453,7 @@ document.getElementById('btnSyncNow').onclick = async () => {
   catch (e) { setStatus(false, 'Nem sikerült'); }
 };
 document.getElementById('btnLogout').onclick = async () => {
-  if (!confirm('Kijelentkezel a Google-fiókból? A cetlik ezen a gépen megmaradnak, de nem szinkronizálódnak tovább.')) return;
+  if (!confirm('Kijelentkezel a Google-fiókból? A fiók cetlijei eltűnnek a képernyőről, és újra megjelennek, amikor visszajelentkezel. Kijelentkezve a fiók nélküli, helyi cetlik látszanak.')) return;
   try { showSync(await api('POST', '/api/sync/logout', {})); refresh(); }
   catch (e) { setStatus(false, 'Nem sikerült'); }
 };

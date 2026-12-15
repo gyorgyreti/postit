@@ -61,7 +61,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 5
+VERSION = 7
 
 IS_MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)  # telepített (PyInstallerrel csomagolt) változat
@@ -242,12 +242,62 @@ class Store:
         self.meta = {}        # sync.json: gépazonosító, a távoli fájl verziója stb.
         self.author = ""      # a bejelentkezett Google-fiók e-mail-címe (ki módosította utoljára)
         self.on_content = None  # tartalmi változáskor hívódik (a szinkron indításához)
+        self.account = ""     # melyik fiók cetlijei látszanak ("" = helyi, fiók nélkül)
+        self.data_file, self.meta_file = self.paths("")
         self._load()
         self._load_meta()
 
+    # --- fiókok: mindegyiknek külön cetlikészlete van ezen a gépen ---
+    @staticmethod
+    def paths(account):
+        """A fiók fájljai. A fájlnévben az e-mail-cím lenyomata áll, nem maga a cím."""
+        if not account:
+            return DATA_FILE, SYNC_FILE
+        key = hashlib.sha256(account.strip().lower().encode("utf-8")).hexdigest()[:12]
+        return os.path.join(DATA_DIR, "notes-%s.json" % key), os.path.join(DATA_DIR, "sync-%s.json" % key)
+
+    @staticmethod
+    def _has_account_profiles():
+        import glob
+        return bool(glob.glob(os.path.join(DATA_DIR, "notes-*.json")))
+
+    def use_account(self, account):
+        """Átváltás egy fiók cetlijeire ("" = helyi készlet). A gép legelső bejelentkezésekor a
+        meglévő helyi cetlik ehhez a fiókhoz kerülnek (így a korábbi cetlik nem vesznek el)."""
+        account = (account or "").strip().lower()
+        with self.lock:
+            if account == self.account:
+                return
+            data_file, meta_file = self.paths(account)
+            adopt = (account and not self.account and not os.path.exists(data_file)
+                     and not self._has_account_profiles())
+            old_ids = list(self.notes)
+            machine = self.meta.get("machine")
+            if adopt:
+                self.account, self.data_file, self.meta_file = account, data_file, meta_file
+                self._save()
+                self._save_meta()
+                legacy_data, legacy_meta = self.paths("")
+                for path, content in ((legacy_data, []), (legacy_meta, {"machine": machine})):
+                    with open(path + ".tmp", "w", encoding="utf-8") as f:
+                        json.dump(content, f)
+                    os.replace(path + ".tmp", path)
+                self.rev += 1
+                return
+            self.account, self.data_file, self.meta_file = account, data_file, meta_file
+            self.notes, self.deleted, self.meta = {}, {}, {}
+            self._load()
+            self._load_meta()
+            if machine:
+                self.meta["machine"] = machine  # a gépazonosító fióktól független
+            self.rev += 1
+            new_ids = list(self.notes)
+        for nid in old_ids + [n for n in new_ids if n not in old_ids]:
+            self.notify(nid)  # a régi fiók cetlijei eltűnnek, az újéi megjelennek
+
     def _load_meta(self):
         try:
-            with open(SYNC_FILE, encoding="utf-8") as f:
+            with open(self.meta_file, encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 self.deleted = {str(k): float(v) for k, v in (data.pop("deleted", None) or {}).items()}
@@ -259,10 +309,10 @@ class Store:
             self._save_meta()
 
     def _save_meta(self):
-        tmp = SYNC_FILE + ".tmp"
+        tmp = self.meta_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(dict(self.meta, deleted=self.deleted), f, ensure_ascii=False, indent=2)
-        os.replace(tmp, SYNC_FILE)
+        os.replace(tmp, self.meta_file)
 
     def set_meta(self, **kw):
         with self.lock:
@@ -276,10 +326,10 @@ class Store:
         note["by"] = self.author
 
     def _load(self):
-        if not os.path.exists(DATA_FILE):
+        if not os.path.exists(self.data_file):
             return
         try:
-            with open(DATA_FILE, encoding="utf-8") as f:
+            with open(self.data_file, encoding="utf-8") as f:
                 items = json.load(f)
             for item in items:
                 nid = str(item.get("id") or uuid.uuid4().hex[:8])
@@ -298,10 +348,10 @@ class Store:
             log_exception(*sys.exc_info())
 
     def _save(self):
-        tmp = DATA_FILE + ".tmp"
+        tmp = self.data_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(list(self.notes.values()), f, ensure_ascii=False, indent=2)
-        os.replace(tmp, DATA_FILE)
+        os.replace(tmp, self.data_file)
 
     def _changed(self, nid, notify, content=False):
         self.rev += 1
@@ -1887,6 +1937,13 @@ def _dpapi(data, protect):
         ctypes.windll.kernel32.LocalFree(dst.pbData)
 
 
+class NeedRetry(Exception):
+    """A bejelentkezést automatikusan újra kell kérni (url: hova irányítsunk tovább)."""
+    def __init__(self, url):
+        super().__init__(url)
+        self.url = url
+
+
 class AuthExpired(Exception):
     """A Google visszavonta a hozzáférést: újra be kell jelentkezni."""
 
@@ -1908,14 +1965,19 @@ class Syncer(threading.Thread):
         self.wake = threading.Event()
         self.next_at = time.time() + 1
         self.dirty, self.dirty_since = True, 0.0
-        self.pending = {}  # state -> (code_verifier, redirect_uri, idő)
+        self.pending = {}  # state -> (code_verifier, redirect_uri, idő, újrapróba-e)
         self.busy = False
         self.error = ""
         self.need_relogin = False
         self.last_ok = None
         self.backoff = 0
+        self.sync_lock = threading.RLock()  # szinkron és fiókváltás egyszerre nem futhat
+        self.login_lock = threading.Lock()
+        self.login_results = {}  # state -> e-mail vagy hibaüzenet (ha a böngésző kétszer hívja vissza)
         self.token = self._load_token()
         store.author = (self.token or {}).get("email", "")
+        if self.token:
+            store.use_account(self.token.get("email", ""))
         store.on_content = self.mark_dirty
 
     # --- beállítás és token ---
@@ -1990,7 +2052,9 @@ class Syncer(threading.Thread):
                 "last_sync": self.last_ok}
 
     # --- bejelentkezés (OAuth 2.0, asztali alkalmazás: loopback + PKCE) ---
-    def login_url(self, redirect_uri):
+    def login_url(self, redirect_uri, login_hint="", retry=False):
+        """A Google bejelentkező oldalának címe. retry: a Drive-jog utólagos elkérése ugyanattól a fióktól
+        (login_hint), fiókválasztó nélkül."""
         creds, err = self.client()
         if creds is None:
             raise ValueError(err)
@@ -2000,15 +2064,45 @@ class Syncer(threading.Thread):
         with self.tlock:
             now = time.time()
             self.pending = {k: v for k, v in self.pending.items() if now - v[2] < 900}
-            self.pending[state] = (verifier, redirect_uri, now)
-        return self.AUTH_URL + "?" + urllib.parse.urlencode({
+            self.pending[state] = (verifier, redirect_uri, now, retry)
+        params = {
             "client_id": creds[0], "redirect_uri": redirect_uri, "response_type": "code",
             "scope": "openid email " + self.SCOPE_DRIVE, "code_challenge": challenge,
             "code_challenge_method": "S256", "state": state, "access_type": "offline",
-            "prompt": "consent select_account"})
+            "include_granted_scopes": "true",
+            "prompt": "consent" if retry else "consent select_account"}
+        if login_hint:
+            params["login_hint"] = login_hint
+        return self.AUTH_URL + "?" + urllib.parse.urlencode(params)
 
     def finish_login(self, code, state):
-        """A Google visszairányítása után: kód beváltása tokenre. Hibánál ValueError (magyar üzenettel)."""
+        """A Google visszairányítása után: kód beváltása tokenre. Hibánál ValueError (magyar üzenettel).
+        Ha ugyanaz a visszatérés kétszer érkezik, a második ugyanazt az eredményt kapja."""
+        with self.login_lock:
+            if state in self.login_results:
+                ok, result = self.login_results[state]
+                if ok:
+                    return result
+                if ok is None:
+                    raise NeedRetry(result)
+                raise ValueError(result)
+            try:
+                email = self._finish_login(code, state)
+            except NeedRetry as exc:
+                self.login_results[state] = (None, exc.url)
+                raise
+            except (ValueError, AuthExpired, HttpError, OSError) as exc:
+                msg = exc.detail() if isinstance(exc, HttpError) else str(exc)
+                self.login_results[state] = (False, msg)
+                with open(LOG_FILE, "a", encoding="utf-8") as f:
+                    f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "Bejelentkezés sikertelen: %s\n" % msg)
+                raise ValueError(msg)
+            self.login_results[state] = (True, email)
+            if len(self.login_results) > 20:
+                self.login_results.pop(next(iter(self.login_results)))
+            return email
+
+    def _finish_login(self, code, state):
         with self.tlock:
             item = self.pending.pop(state, None)
         if item is None:
@@ -2016,12 +2110,16 @@ class Syncer(threading.Thread):
         creds, err = self.client()
         if creds is None:
             raise ValueError(err)
-        verifier, redirect_uri, _ = item
+        verifier, redirect_uri, _, retried = item
         tok = self._token_request({"code": code, "client_id": creds[0], "client_secret": creds[1],
                                    "redirect_uri": redirect_uri, "grant_type": "authorization_code",
                                    "code_verifier": verifier})
         granted = tok.get("scope", "").split()
         if self.SCOPE_DRIVE not in granted:
+            if not retried:
+                # Fiókváltáskor a Google első körben néha csak az azonosítást adja meg, a Drive-jogot nem.
+                # Ilyenkor egyszer automatikusan újrakérjük ugyanattól a fióktól; másodjára már megadja.
+                raise NeedRetry(self.login_url(redirect_uri, login_hint=self._id_email(tok), retry=True))
             names = ", ".join(s.rsplit("/", 1)[-1] for s in granted) or "semmi"
             raise ValueError("A Google nem adott Drive-hozzáférést (most megadott jogosultságok: %s). "
                              "Ha a Google jóváhagyó oldalán van Drive-os jelölőnégyzet, pipáld be. Ha nincs, "
@@ -2029,36 +2127,40 @@ class Syncer(threading.Thread):
                              "tarthat): várj egy kicsit, és próbáld újra." % names)
         if not tok.get("refresh_token"):
             raise ValueError("A Google nem adott tartós hozzáférést. Próbáld újra.")
-        email = ""
-        try:  # az id_token közvetlenül a Google-től jön (TLS), ezért elég kiolvasni
-            payload = tok["id_token"].split(".")[1]
-            email = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("email", "")
-        except (KeyError, IndexError, ValueError):
-            pass
-        with self.tlock:
-            self.token = {"refresh_token": tok["refresh_token"], "access_token": tok.get("access_token", ""),
-                          "expires": time.time() + float(tok.get("expires_in", 0)), "email": email}
-            self._save_token()
-            self.need_relogin, self.error = False, ""
-        self.store.author = email
-        if self.store.meta.get("account") != email:  # másik fiók: a távoli fájlt újra le kell tölteni
-            self.store.set_meta(account=email, version=None)
-        self.dirty = True
+        email = self._id_email(tok)
+        if not email:
+            raise ValueError("A Google nem adta meg a fiók e-mail-címét. Próbáld újra.")
+        with self.sync_lock:  # amíg fut egy szinkron, nem váltunk fiókot
+            with self.tlock:
+                self.token = {"refresh_token": tok["refresh_token"], "access_token": tok.get("access_token", ""),
+                              "expires": time.time() + float(tok.get("expires_in", 0)), "email": email}
+                self._save_token()
+                self.need_relogin, self.error, self.last_ok = False, "", None
+            self.store.author = email
+            self.store.use_account(email)  # ennek a fióknak a cetlijei
+            self.dirty = True
         self.kick()
         return email
 
+    @staticmethod
+    def _id_email(tok):
+        """Az id_token-ből a fiók e-mail-címe (a token közvetlenül a Google-től jön TLS-en, ezért elég kiolvasni)."""
+        try:
+            payload = tok["id_token"].split(".")[1]
+            return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("email", "")
+        except (KeyError, IndexError, ValueError, AttributeError):
+            return ""
+
     def logout(self):
-        with self.tlock:
-            tok, self.token = self.token, None
-            self._save_token()
-            self.error, self.need_relogin, self.last_ok = "", False, None
-        self.store.author = ""
-        self.store.set_meta(version=None)
-        if tok:
-            try:
-                self._http("POST", self.REVOKE_URL, form={"token": tok["refresh_token"]}, auth=False, timeout=8)
-            except Exception:
-                pass  # ha nincs net, a token akkor is törlődött a gépről
+        """Kijelentkezés erről a gépről. A Google-hozzáférést szándékosan nem vonjuk vissza: az a fiók
+        összes gépén (pl. a Macen is) megszüntetné a szinkront, és a következő belépést is megnehezíti."""
+        with self.sync_lock:
+            with self.tlock:
+                self.token = None
+                self._save_token()
+                self.error, self.need_relogin, self.last_ok = "", False, None
+            self.store.author = ""
+            self.store.use_account("")  # kijelentkezve a helyi (fiók nélküli) cetlik látszanak
 
     def _token_request(self, form):
         try:
@@ -2160,7 +2262,10 @@ class Syncer(threading.Thread):
                 continue
             self.busy = True
             try:
-                self.sync_once()
+                with self.sync_lock:
+                    if self.token is None:  # közben kijelentkeztek
+                        continue
+                    self.sync_once()
                 self.error, self.backoff, self.last_ok = "", 0, time.time()
             except AuthExpired:
                 with self.tlock:
@@ -2580,9 +2685,17 @@ class Handler(BaseHTTPRequestHandler):
         else:
             try:
                 email = SYNC.finish_login(get("code"), get("state"))
-                ok, msg = True, "Sikeres bejelentkezés" + (": " + email if email else "") + ". A szinkron elindult."
+            except NeedRetry as exc:  # a Drive-jog elkérése még egyszer, ugyanattól a fióktól
+                self.send_response(302)
+                self.send_header("Location", exc.url)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             except (ValueError, AuthExpired, HttpError, OSError) as exc:
                 ok, msg = False, "A bejelentkezés nem sikerült: " + (exc.detail() if isinstance(exc, HttpError) else str(exc))
+            else:
+                ok, msg = True, "Sikeres bejelentkezés" + (": " + email if email else "") + ". A szinkron elindult."
         import html
         page = ("<!DOCTYPE html><meta charset='utf-8'><title>Post-it – Google-fiók</title>"
                 "%s<body style='font:16px Segoe UI,sans-serif;background:#f4f2ee;color:#2b2a28;"
@@ -2732,7 +2845,7 @@ def main():
         except Exception:
             HOTKEYS = None
             log_exception(*sys.exc_info())
-    if not store.ids():
+    if not store.ids() and not store.account:
         store.create({"text": "Szia! Én egy post-it vagyok.\n\nFejléc: húzás, görgetés = forgatás,\n"
                               "jobb klikk = beállítások.\nJobb alsó sarok: átméretezés."})
     if not args.no_browser:

@@ -10,6 +10,8 @@ Mindig minden ablak felett lévő post-itek Windowsra és macOS-re, böngészőb
 - `postit.log` – csak hiba esetén jön létre.
 - `notes.json` – az első indításkor jön létre, ebbe mentődnek a post-itek.
 - `sync.json`, `google_token.json`, `google_client.json` – a Google-szinkronhoz (lásd lent).
+- `notes-<azonosító>.json`, `sync-<azonosító>.json` – Google-fiókonként külön cetlik (a fájlnévben
+  nincs e-mail-cím, csak annak kivonata).
   A személyes fájlok egyike sem kerül a git-tárolóba.
 - `packaging/` – a Mac-es alkalmazás (`Post-it.app`) építése PyInstallerrel; `tests/` – tesztek;
   `.github/workflows/mac.yml` – a GitHub ezekkel építi meg a Mac-es telepítőt (lásd lent).
@@ -122,8 +124,14 @@ először jelenik meg egy gépen, az eredeti gép megjelenésével indul.
 - Helyi módosítás után pár másodpercen belül feltölt, percenként megnézi, változott-e valami, és
   a gép feloldásakor is szinkronizál. Ha nincs internet, később újrapróbálja.
 - A bejelentkezés (`google_token.json`) Windows-titkosítással (DPAPI) van mentve: csak a te Windows-
-  felhasználód tudja visszafejteni. Kijelentkezéskor a Google-nél is visszavonódik a hozzáférés.
-- Ha egy gépen másik fiókkal jelentkezel be, a gépen lévő cetlik abba a fiókba is feltöltődnek.
+  felhasználód tudja visszafejteni. Kijelentkezéskor csak erről a gépről törlődik; a Google-nél
+  nem vonja vissza a hozzáférést, mert az a fiók többi gépén is leállítaná a szinkront (teljes
+  visszavonás: Google-fiók → Biztonság → Harmadik féltől származó alkalmazások).
+- Minden Google-fióknak saját cetlijei vannak. Fiókváltáskor az előző fiók cetlijei eltűnnek a
+  képernyőről, és visszajönnek, amikor arra a fiókra jelentkezel vissza. A gép legelső
+  bejelentkezésekor a már meglévő (fiók nélküli) cetlik ahhoz a fiókhoz kerülnek.
+- Ha a Google fiókváltáskor elsőre nem adja meg a Drive-jogot, a program magától újrakéri
+  ugyanattól a fióktól (ilyenkor a jóváhagyó oldal kétszer jelenhet meg).
 
 ### Egyszeri beállítás (Google Cloud Console)
 

@@ -13,6 +13,7 @@ ps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ps)
 for k in ("DATA_FILE", "SYNC_FILE", "TOKEN_FILE", "CLIENT_FILE", "SETTINGS_FILE", "LOG_FILE"):
     setattr(ps, k, os.path.join(d, os.path.basename(getattr(ps, k))))
+ps.DATA_DIR = d
 sys.excepthook = sys.__excepthook__
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QPoint, QPointF, Qt

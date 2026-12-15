@@ -5,7 +5,8 @@ Futtatás: python tests/test_sync.py
 import importlib.util, json, os, sys, tempfile, time
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "postit_server.py")
-DRIVE = {}          # fid -> (version, bytes)
+DRIVES = {}         # fiók e-mail -> {fid: (version, bytes)}  (minden fióknak saját Drive-ja)
+DRIVE = DRIVES.setdefault("en@example.com", {})  # a két gép közös fiókja
 COUNTER = {"n": 0, "uploads": 0}
 
 
@@ -17,27 +18,32 @@ def load(name):
     sys.excepthook = sys.__excepthook__  # a program a naplóba írná a hibákat; itt a konzolra kellenek
     for k in ("DATA_FILE", "SYNC_FILE", "TOKEN_FILE", "CLIENT_FILE", "LOG_FILE"):
         setattr(m, k, os.path.join(d, os.path.basename(getattr(m, k))))
+    m.DATA_DIR = d  # a fiókonkénti fájlok is ide kerüljenek, ne a program mappájába
     return m, d
 
 
 class Fake:
+    def _drive(self):
+        return DRIVES.setdefault(self.token["email"], {})
+
     def _list_files(self):
-        return [{"id": fid, "version": str(v)} for fid, (v, _) in sorted(DRIVE.items())]
+        return [{"id": fid, "version": str(v)} for fid, (v, _) in sorted(self._drive().items())]
 
     def _download(self, fid):
-        return self.mod.clean_remote(json.loads(DRIVE[fid][1]))
+        return self.mod.clean_remote(json.loads(self._drive()[fid][1]))
 
     def _upload(self, fid, body):
         COUNTER["uploads"] += 1
         COUNTER["n"] += 1
         fid = fid or "f%d" % COUNTER["n"]
-        v = DRIVE[fid][0] + 1 if fid in DRIVE else 1
-        DRIVE[fid] = (v, body)
+        drive = self._drive()
+        v = drive[fid][0] + 1 if fid in drive else 1
+        drive[fid] = (v, body)
         return {"id": fid, "version": str(v)}
 
     def _http(self, method, url, *a, **kw):
         assert method == "DELETE"
-        DRIVE.pop(url.rsplit("/", 1)[1], None)
+        self._drive().pop(url.rsplit("/", 1)[1], None)
 
 
 def machine(name):
@@ -47,7 +53,7 @@ def machine(name):
     S = type("S", (Fake, m.Syncer), {})
     s = S(store)
     s.mod = m
-    s.token = {"refresh_token": "x", "email": name + "@example.com"}
+    s.token = {"refresh_token": "x", "email": "en@example.com"}  # mindkét gépen ugyanaz a fiók
     store.author = s.token["email"]
     return m, store, s
 
@@ -71,7 +77,7 @@ sa.sync_once(); sb.sync_once()
 bn = B.get(n["id"])
 check(bn and bn["text"] == "Tej", "B megkapta a szöveget")
 check(bn["color"] == "#ffb8d9" and bn["w"] == 300, "B A színével és méretével indul")
-check(bn["by"] == "gepA@example.com", "szerző átjött")
+check(bn["by"] == "en@example.com", "szerző átjött")
 
 print("2. megjelenés gépenként külön")
 B.update(n["id"], {"color": "#b3dcff", "x": 5})
@@ -184,17 +190,72 @@ idt = "x." + base64.urlsafe_b64encode(json.dumps({"email": "uj@example.com"}).en
 sa._token_request = lambda form: {"access_token": "at", "expires_in": 3600, "refresh_token": "rt",
                                   "scope": "openid email https://www.googleapis.com/auth/drive.appdata", "id_token": idt}
 check(sa.finish_login("kod", state) == "uj@example.com", "e-mail kiolvasva")
+check(sa.store.account == "uj@example.com" and len(sa.store.ids()) > 0,
+      "a gép első bejelentkezése: a meglévő cetlik ehhez a fiókhoz kerülnek")
 check(sa.store.author == "uj@example.com", "szerző beállítva")
+check(sa.finish_login("kod", state) == "uj@example.com",
+      "ha a böngésző kétszer hívja vissza, a második is sikeres (nem hibát mutat)")
 try:
-    sa.finish_login("kod", state); check(False, "ugyanaz a state kétszer")
+    sa.finish_login("kod", "ismeretlen-state"); check(False, "ismeretlen state")
 except ValueError:
-    check(True, "ugyanaz a state nem használható kétszer")
+    check(True, "ismeretlen state: hiba")
+check(qs.get("include_granted_scopes") == ["true"], "korábban megadott jogok is kérve")
 st2 = up.parse_qs(up.urlsplit(sa.login_url("http://127.0.0.1:8765/oauth/callback")).query)["state"][0]
-sa._token_request = lambda form: {"access_token": "at", "refresh_token": "rt", "scope": "openid email"}
+sa._token_request = lambda form: {"access_token": "at", "refresh_token": "rt", "scope": "openid email", "id_token": idt}
 try:
     sa.finish_login("kod", st2); check(False, "Drive-jog nélkül")
+except ma.NeedRetry as e:
+    q2 = up.parse_qs(up.urlsplit(e.url).query)
+    check(q2.get("login_hint") == ["uj@example.com"] and q2["prompt"] == ["consent"],
+          "Drive-jog nélkül: automatikus újrakérés ugyanattól a fióktól, fiókválasztó nélkül")
+    st3 = q2["state"][0]
+try:
+    sa.finish_login("kod", st2); check(False, "ismételt visszahívás")
+except ma.NeedRetry:
+    check(True, "ismételt visszahívás ugyanoda irányít tovább")
+try:
+    sa.finish_login("kod", st3); check(False, "Drive-jog másodjára sem")
+except ma.NeedRetry:
+    check(False, "nem kér újra a végtelenségig")
 except ValueError as e:
-    check("Drive" in str(e), "Drive-jog nélkül érthető hiba")
+    check("Drive" in str(e), "ha másodjára sincs Drive-jog: érthető hiba")
+revoked = []
+_old_http = sa._http
+sa._http = lambda method, url, **kw: revoked.append(url) or b""
+sa.logout()
+sa._http = _old_http
+check(not any("revoke" in u for u in revoked), "kijelentkezés nem vonja vissza a hozzáférést (a többi gép tovább szinkronizál)")
+
+print("14. fiókonként külön cetlik ugyanazon a gépen")
+mc, C, sc = machine("gepC")
+C.create({"text": "régi helyi cetli"})
+check(not C.account and len(C.ids()) == 1, "kezdetben helyi készlet")
+C.use_account("Gyuri@Example.com")
+check(C.account == "gyuri@example.com" and len(C.ids()) == 1, "első bejelentkezés: a helyi cetlik a fiókhoz kerülnek")
+check(json.load(open(mc.DATA_FILE, encoding="utf-8")) == [], "a helyi készlet kiürült (nincs dupla)")
+sc.token = {"refresh_token": "x", "email": "gyuri@example.com"}; sc.dirty = True; sc.sync_once()
+gy_ids = set(C.ids())
+seen = []
+C.notify = seen.append
+C.use_account("kuckó@example.com")
+sc.token = {"refresh_token": "x", "email": "kuckó@example.com"}; C.author = "kuckó@example.com"
+check(C.ids() == [] and set(seen) >= gy_ids, "másik fiók: üres készlet, az előző cetlijei eltűntek a képernyőről")
+sc.dirty = True; sc.sync_once()
+check(C.ids() == [], "a másik fiók Drive-járól nem jön át az első fiók cetlije")
+k = C.create({"text": "kuckó cetlije"}); sc.sync_once()
+check(len(DRIVES["kuckó@example.com"]) == 1 and len(DRIVES["gyuri@example.com"]) == 1, "fiókonként külön Drive-fájl")
+gy_doc = json.loads(list(DRIVES["gyuri@example.com"].values())[0][1])
+check(k["id"] not in gy_doc["notes"], "a kuckó cetlije nem került a gyuri Drive-jára")
+C.use_account("gyuri@example.com")
+sc.token = {"refresh_token": "x", "email": "gyuri@example.com"}; sc.sync_once()
+check(set(C.ids()) == gy_ids, "visszaváltva ismét a gyuri cetlijei látszanak")
+C.use_account("")
+check(C.ids() == [] and not C.account, "kijelentkezve: a helyi készlet (üres)")
+C.use_account("kuckó@example.com")
+check([n["text"] for n in C.snapshot()["notes"]] == ["kuckó cetlije"], "a kuckó cetlijei megmaradtak")
+import glob
+names = " ".join(os.path.basename(x) for x in glob.glob(os.path.join(os.path.dirname(mc.DATA_FILE), "*")))
+check("example" not in names and "gyuri" not in names, "a fájlnevekben nincs e-mail-cím")
 
 print("\nMinden rendben: %d ellenőrzés" % ok)
 sys.exit(0)
