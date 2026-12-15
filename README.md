@@ -87,7 +87,8 @@ Bárhonnan működnek (Windows globális gyorsbillentyűk):
 - **Win+Shift+H** – minden cetli ideiglenes elrejtése / visszahozása (pl. képernyőmegosztás előtt).
   Ugyanezt csinálja a vezérlő **Mind elrejt / Mind mutat** gombja és a tálcaikon „Mind elrejt” pontja.
   A cetlik egyenkénti „Látható” beállítása (× gomb) ettől nem változik: visszahozáskor pontosan az
-  előző állapot jön vissza.
+  előző állapot jön vissza. Amíg el vannak rejtve, a tálcaikon szürke és áthúzott. A gép
+  feloldásakor és alvásból ébredéskor a cetlik maguktól visszajönnek.
 - **Win+Shift+K** – átkattintható mód be/ki.
 
 A ⚙ Beállításokban más kombináció is választható, vagy kikapcsolható. Ctrl+Alt kombinációk

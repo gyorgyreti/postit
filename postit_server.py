@@ -49,7 +49,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 2
+VERSION = 3
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(HERE, "notes.json")
@@ -100,12 +100,12 @@ def log_exception(exc_type, exc, tb):
 sys.excepthook = log_exception
 
 try:
-    from PySide6.QtCore import QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
+    from PySide6.QtCore import QAbstractNativeEventFilter, QEasingCurve, QObject, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
     from PySide6.QtGui import (QColor, QCursor, QFont, QGuiApplication, QIcon, QLinearGradient,
                                QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
     from PySide6.QtWidgets import (QApplication, QGraphicsItem, QGraphicsObject, QGraphicsProxyWidget,
                                    QGraphicsScene, QGraphicsView, QMenu, QMessageBox,
-                                   QPlainTextEdit, QSystemTrayIcon)
+                                   QPlainTextEdit, QSystemTrayIcon, QWidget)
 except ImportError:
     log_exception(*sys.exc_info())
     print("Hiányzik a PySide6. Telepítsd:  python -m pip install PySide6", file=sys.stderr)
@@ -1039,6 +1039,12 @@ class UI:
         bridge.quit.connect(app.quit)
         bridge.hotkey.connect(self.on_hotkey)
         self.hide_all = False
+        self.session_watcher = None
+        if sys.platform == "win32":
+            try:  # gép feloldásakor / felébredéskor visszajönnek az elrejtett cetlik
+                self.session_watcher = SessionWatcher(lambda: self.set_hide_all(False))
+            except Exception:
+                log_exception(*sys.exc_info())
         for nid in store.ids():
             self.sync(nid)
         self._make_tray()
@@ -1070,9 +1076,7 @@ class UI:
             if note:
                 win.apply(note)
         self.store.rev += 1  # a vezérlő is lássa
-        if self.tray:
-            self.tray.setToolTip("Post-it – fut" + (" (cetlik elrejtve)" if on else "") +
-                                 "\nKattints a vezérlőhöz")
+        self._update_tray()
 
     def quick_new(self):
         """Új cetli az egér mellett, rögtön szerkeszthető."""
@@ -1112,9 +1116,7 @@ class UI:
         else:
             self.ct_timer.stop()
         self.store.rev += 1  # a böngésző is vegye észre
-        if self.tray:
-            self.tray.setToolTip("Post-it – fut" + (" (átkattintható mód)" if on else "") +
-                                 "\nKattints a vezérlőhöz")
+        self._update_tray()
 
     def _track_cursor(self):
         pos = QCursor.pos()
@@ -1123,7 +1125,8 @@ class UI:
 
     # --- tálcaikon (az óra mellett): jelzi, hogy fut, és innen minden elérhető ---
     @staticmethod
-    def _tray_pixmap():
+    def _tray_pixmap(hidden=False):
+        """Sárga cetli; ha a cetlik el vannak rejtve, szürke és áthúzott."""
         pm = QPixmap(64, 64)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
@@ -1136,16 +1139,21 @@ class UI:
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(0, 0, 0, 70))
         p.drawPath(path.translated(2, 3))
-        p.setBrush(QColor("#ffe94d"))
-        p.setPen(QPen(QColor("#b8a300"), 2))
+        p.setBrush(QColor("#d4d4d4" if hidden else "#ffe94d"))
+        p.setPen(QPen(QColor("#8c8c8c" if hidden else "#b8a300"), 2))
         p.drawPath(path)
         fold = QPainterPath()
         fold.moveTo(24, 12); fold.lineTo(12, 12); fold.lineTo(12, 24); fold.closeSubpath()
-        p.setBrush(QColor("#d9c42a"))
+        p.setBrush(QColor("#b4b4b4" if hidden else "#d9c42a"))
         p.drawPath(fold)
-        p.setPen(QPen(QColor(120, 105, 20), 3))
+        p.setPen(QPen(QColor(120, 120, 120) if hidden else QColor(120, 105, 20), 3))
         for y in (-10, 0, 10):
             p.drawLine(-14, y, 6 if y == 10 else 14, y)
+        if hidden:  # áthúzás, világos szegéllyel, hogy sötét tálcán is látsszon
+            p.resetTransform()
+            for color, width in ((QColor(255, 255, 255, 220), 11), (QColor("#505050"), 6)):
+                p.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap))
+                p.drawLine(8, 56, 56, 8)
         p.end()
         return pm
 
@@ -1154,9 +1162,10 @@ class UI:
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         icon = QIcon(self._tray_pixmap())
+        self.icons = {False: icon, True: QIcon(self._tray_pixmap(hidden=True))}
         self.app.setWindowIcon(icon)
         self.tray = QSystemTrayIcon(icon)
-        self.tray.setToolTip("Post-it – fut\nKattints a vezérlőhöz")
+        self._update_tray()
         m = self.tray_menu = QMenu()
         m.addAction("Vezérlő megnyitása", self.open_browser)
         m.addAction("Új post-it", lambda: self.store.create({}))
@@ -1183,6 +1192,19 @@ class UI:
         self.tray.setContextMenu(m)
         self.tray.activated.connect(self._tray_activated)
         self.tray.show()
+
+    def _update_tray(self):
+        """Tálcaikon és súgója az aktuális állapot szerint."""
+        if not self.tray:
+            return
+        self.tray.setIcon(self.icons[self.hide_all])
+        extra = []
+        if self.hide_all:
+            extra.append("cetlik elrejtve")
+        if self.clickthrough:
+            extra.append("átkattintható mód")
+        self.tray.setToolTip("Post-it – fut" + (" (%s)" % ", ".join(extra) if extra else "") +
+                             "\nKattints a vezérlőhöz")
 
     def _refresh_tray_menu(self):
         hk = APP_SETTINGS.get("hotkey_clickthrough")
@@ -1491,6 +1513,48 @@ class HotkeyThread(threading.Thread):
         if self.tid:
             import ctypes
             ctypes.windll.user32.PostThreadMessageW(self.tid, self.WM_QUIT, 0, 0)
+
+
+class SessionWatcher(QAbstractNativeEventFilter):
+    """Windows: a gép feloldását és az alvásból ébredést jelzi (callback a Qt szálon)."""
+    WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK = 0x02B1, 0x8
+    WM_POWERBROADCAST, PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC = 0x0218, 0x7, 0x12
+
+    def __init__(self, callback):
+        super().__init__()
+        import ctypes
+        from ctypes import wintypes
+        self.MSG = wintypes.MSG
+        self.callback = callback
+        # soha meg nem jelenő felső szintű ablak: ez kapja a munkamenet- és energiaüzeneteket
+        self.widget = QWidget()
+        self.hwnd = int(self.widget.winId())
+        self.wtsapi = ctypes.windll.wtsapi32
+        if not self.wtsapi.WTSRegisterSessionNotification(wintypes.HWND(self.hwnd), 0):  # 0 = saját munkamenet
+            with open(LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "WTSRegisterSessionNotification sikertelen "
+                        "(hiba: %d) – feloldáskor nem jönnek vissza a cetlik\n" % ctypes.GetLastError())
+        QApplication.instance().installNativeEventFilter(self)
+        QApplication.instance().aboutToQuit.connect(self.close)
+
+    def close(self):
+        from ctypes import wintypes
+        QApplication.instance().removeNativeEventFilter(self)
+        self.wtsapi.WTSUnRegisterSessionNotification(wintypes.HWND(self.hwnd))
+
+    def nativeEventFilter(self, event_type, message):
+        try:
+            et = event_type.data() if hasattr(event_type, "data") else event_type
+            if et == b"windows_generic_MSG":
+                msg = self.MSG.from_address(int(message))
+                if (msg.hWnd or 0) == self.hwnd and (
+                        (msg.message == self.WM_WTSSESSION_CHANGE and msg.wParam == self.WTS_SESSION_UNLOCK) or
+                        (msg.message == self.WM_POWERBROADCAST and
+                         msg.wParam in (self.PBT_APMRESUMESUSPEND, self.PBT_APMRESUMEAUTOMATIC))):
+                    QTimer.singleShot(300, self.callback)  # ne a natív üzenetkezelőben dolgozzunk
+        except Exception:
+            log_exception(*sys.exc_info())
+        return False, 0
 
 
 HOTKEYS = None  # HotkeyThread, ha Windowson fut

@@ -21,10 +21,9 @@
 
 ## Kisebb fejlesztések
 
-- **Elrejtés lejárata**: a „Mind elrejt” (Win+Shift+H) magától lejár (alapból 30 perc; választható
-  15 perc / 1 óra / 2 óra / soha), és a gép feloldásakor / felébredéskor is visszajönnek a cetlik.
-- **Rejtett állapot jelzése**: amíg el vannak rejtve, a tálcaikon szürke/áthúzott, és a képernyő
-  szélén egy kis fül („📝 3”) jelzi, kattintásra visszahozza őket.
+- **Rejtett állapot fül**: amíg a cetlik el vannak rejtve, a képernyő szélén egy kis fül („📝 3”)
+  jelezné, kattintásra visszahozná őket. (A szürke/áthúzott tálcaikon már kész.)
+- *Elvetve*: a „Mind elrejt” automatikus lejárata – nem kell; feloldáskor/felébredéskor visszajönnek.
 - **Emlékeztető időponttal**: jobb klikk → Emlékeztető (15 perc / 1 óra / ma 17:00 / holnap 9:00 /
   egyéni); a fejlécben „⏰ holnap 9:00” címke; esedékességkor előugrik, megrázkódik, tálca-értesítés;
   halasztás vagy törlés a címkére kattintva. (Opcionális: időpont felismerése a szövegből.)
