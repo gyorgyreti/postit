@@ -2088,7 +2088,7 @@ class Syncer(threading.Thread):
     POLL = 10
     # változás után (itt vagy egy másik gépen) eleinte sűrűbben néz rá, aztán fokozatosan vissza 10 mp-re:
     # ha épp egy másik gépen is dolgozol, a válaszlépések hamar átjönnek
-    BURST = (1, 1, 2, 2, 3, 5, 8)
+    BURST = (1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 5, 8)
 
     def __init__(self, store):
         super().__init__(daemon=True)

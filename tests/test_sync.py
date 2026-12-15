@@ -304,8 +304,8 @@ print("17. változás után sűrűbb lekérés, majd vissza 10 mp-re")
 sa.burst = len(sa.BURST)
 check([sa.next_interval() for _ in range(3)] == [10, 10, 10], "nyugalomban 10 mp")
 sa.burst = 0
-seq = [sa.next_interval() for _ in range(9)]
-check(seq == [1, 1, 2, 2, 3, 5, 8, 10, 10], "változás után 1, 1, 2, 2, 3, 5, 8, majd 10 mp")
+seq = [sa.next_interval() for _ in range(16)]
+check(seq == [1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 5, 8, 10, 10], "változás után 1×5, 2×4, 3×3, 5, 8, majd 10 mp")
 mx, X, sx = machine("gepX")
 my, Y, sy = machine("gepY")
 xn = X.create({"text": "gyors"})

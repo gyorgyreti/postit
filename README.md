@@ -149,7 +149,8 @@ megmarad.
 - Helyi módosítás után kb. 1 másodpercen belül feltölt (csak ha tényleg változott valami), és
   10 másodpercenként megnézi, változott-e a Drive-on lévő fájl (ez egyetlen apró kérés, messze a
   Google kvótája alatt; letöltés csak változáskor). Változás után (itt vagy egy másik gépen) eleinte
-  sűrűbben néz rá – 1, 1, 2, 2, 3, 5, 8 másodperc múlva –, aztán visszaáll 10 másodpercre. A gép
+  sűrűbben néz rá – 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 5, 8 másodperc múlva –, aztán visszaáll
+  10 másodpercre. A gép
   feloldásakor is szinkronizál. Ha nincs internet, később újrapróbálja.
 - A bejelentkezés (`google_token.json`) Windows-titkosítással (DPAPI) van mentve: csak a te Windows-
   felhasználód tudja visszafejteni. Kijelentkezéskor csak erről a gépről törlődik; a Google-nél
