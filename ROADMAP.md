@@ -4,16 +4,10 @@
 
 ## Következő lépések (sorrendben)
 
-1. **Szinkron Google-fiókkal (gépek között)**
-   - Bejelentkezés Google-lel (⚙ Beállítások), a cetlik a felhasználó saját Google Drive-jának
-     rejtett alkalmazásmappájába kerülnek (`drive.appdata` jogosultság – nem érzékeny kategória,
-     nem kell hozzá Google-ellenőrzés, és szerver sem kell).
-   - Mindenki (pl. a feleségem is) a saját fiókjával lép be, és csak a saját cetlijeit látja.
-   - Ütközésnél cetlinként a frissebb módosítás nyer; a törlések is szinkronizálódnak.
-   - **Adatmodell már most kétfelé bontva:**
-     - *közös tartalom*: szöveg, kész állapot, utolsó módosítás ideje és szerzője;
-     - *saját megjelenés*: hely, méret, forgatás, szín, átlátszóság, betűméret, látható, mindig felül –
-       ez gépenként külön (más a laptop és az otthoni monitor képernyője).
+1. ~~Szinkron Google-fiókkal~~ – kész (README: „Szinkron Google-fiókkal”). Adatmodell:
+   *közös tartalom* (szöveg, kész, `updated`, `by`) és *saját megjelenés* (gépenként; új cetlinél
+   az eredeti gépé a kiinduló érték). Telepítőcsomagnál a `google_client.json` beépíthető
+   (asztali kliens titka a Google szerint nem titok), így nem kell gépenként bemásolni.
 2. **Mac-verzió** – Qt miatt a kód nagy része fut; külön kell: gyorsbillentyűk (Cmd), indítás
    bejelentkezéskor (LaunchAgent), menüsor-ikon, mindig felül teljes képernyős appok felett is.
 3. **Telepítőcsomagok** – PyInstaller + Windows-telepítő, Macen .dmg; GitHub Actions készítené

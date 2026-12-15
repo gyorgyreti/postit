@@ -9,6 +9,8 @@ Mindig minden ablak felett lévő post-itek Windowsra, böngészőből vezérelv
 - `start.bat` – indítás konzolablak nélkül; első alkalommal telepíti a PySide6-ot (`pip install PySide6`).
 - `postit.log` – csak hiba esetén jön létre.
 - `notes.json` – az első indításkor jön létre, ebbe mentődnek a post-itek.
+- `sync.json`, `google_token.json`, `google_client.json` – a Google-szinkronhoz (lásd lent).
+  A személyes fájlok egyike sem kerül a git-tárolóba.
 
 ## Telepítés
 
@@ -72,6 +74,8 @@ ha a program már fut.
 | GET | `/api/version` | verzió |
 | GET / PATCH | `/api/settings` | `autostart`, `clickthrough`, `tooltips` (true/false), `hotkey_new`, `hotkey_toggle`, `hotkey_clickthrough` (pl. `"win+shift+n"`, `""` = ki) |
 | POST | `/api/shutdown` | leállítás |
+| GET | `/api/sync` | Google-szinkron állapota |
+| POST | `/api/sync/login` · `/api/sync/now` · `/api/sync/logout` | bejelentkezés (a Google-oldal címét adja) · szinkron most · kijelentkezés |
 
 Mezők: `text`, `color` (`#rrggbb`), `x`, `y`, `w`, `h`, `rotation` (fok), `done` (kész), `opacity` (0.2–1), `topmost`, `visible`, `font_size` (8–48).
 
@@ -100,6 +104,45 @@ Ha egy kombinációt már egy másik program lefoglalt, a beállítások panel j
 A vezérlő **Átkattintható** gombja, a **Win+Shift+K** gyorsbillentyű vagy a tálcaikon menüje bekapcsolja: a kattintás átmegy rajtuk a mögöttük lévő ablakokra, és az egér körül a post-it teljesen
 átlátszóvá válik. Ilyenkor a post-itekre nem lehet kattintani – kikapcsolni a gyorsbillentyűvel, a
 vezérlőből vagy a tálcaikonról lehet. A beállítás a `settings.json`-ba mentődik.
+
+## Szinkron Google-fiókkal
+
+A cetlik szövege és „kész” állapota szinkronban van a gépeid között. A hely, a méret, a szín, a forgatás
+és a láthatóság gépenként külön marad (más a laptop és az otthoni monitor képernyője). Ha egy cetli
+először jelenik meg egy gépen, az eredeti gép megjelenésével indul.
+
+- Az adatok a saját Google Drive-od **rejtett alkalmazásmappájába** kerülnek (`postit.json`). Ezt a
+  Drive felületén nem látod, és a program semmi mást nem lát a Drive-odból (`drive.appdata` jogosultság).
+- Mindenki a saját fiókjával jelentkezik be, és csak a saját cetlijeit látja.
+- Ha ugyanazt a cetlit két gépen is módosítod, a később módosított változat marad meg. A törlés is
+  szinkronizálódik (90 napig emlékszik rá: ha egy gép ennél tovább ki van kapcsolva, a rajta lévő
+  régi cetli visszajöhet).
+- Helyi módosítás után pár másodpercen belül feltölt, percenként megnézi, változott-e valami, és
+  a gép feloldásakor is szinkronizál. Ha nincs internet, később újrapróbálja.
+- A bejelentkezés (`google_token.json`) Windows-titkosítással (DPAPI) van mentve: csak a te Windows-
+  felhasználód tudja visszafejteni. Kijelentkezéskor a Google-nél is visszavonódik a hozzáférés.
+- Ha egy gépen másik fiókkal jelentkezel be, a gépen lévő cetlik abba a fiókba is feltöltődnek.
+
+### Egyszeri beállítás (Google Cloud Console)
+
+A program egy saját „OAuth-klienssel” lép be a Google-be. Ezt egyszer kell létrehozni, ingyenes:
+
+1. Nyisd meg a https://console.cloud.google.com/ oldalt, és hozz létre egy új projektet (pl. „Post-it”).
+2. **API-k és szolgáltatások → Könyvtár**: keresd meg a **Google Drive API**-t, és kapcsold be (*Engedélyezés*).
+3. **Google Auth Platform → Első lépések**: alkalmazás neve „Post-it”, támogatási e-mail a sajátod,
+   célközönség: **Külső (External)**, kapcsolattartó e-mail, majd *Létrehozás*.
+4. **Adathozzáférés → Hatókörök hozzáadása**: `.../auth/drive.appdata`, `openid`,
+   `.../auth/userinfo.email` → *Mentés*. (Mindhárom nem érzékeny, nem kell Google-ellenőrzés.)
+5. **Célközönség → Alkalmazás közzététele** („In production”). **Fontos:** tesztelési állapotban
+   a Google 7 naponként érvényteleníti a bejelentkezést.
+6. **Kliensek → Kliens létrehozása**: típus **Asztali alkalmazás (Desktop app)**, név „Post-it” →
+   *Létrehozás* → **JSON letöltése**. Mentsd el `google_client.json` néven a program mappájába.
+7. Ugyanezt a fájlt másold be minden gép Post-it mappájába (a családtagokéba is): ugyanazzal a
+   klienssel lát a program ugyanabba a rejtett mappába.
+
+Utána: vezérlő → **⚙ Beállítások → Bejelentkezés Google-lel**. Ha a Google figyelmeztet, hogy az
+alkalmazást nem ellenőrizte, az a saját, most létrehozott kliensed: *Speciális → Tovább*. A
+bejelentkezéskor a Drive-hozzáférést is engedélyezni kell.
 
 ## Automatikus indítás
 

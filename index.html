@@ -52,6 +52,13 @@
   .hk-st { grid-column: 1 / -1; font-style: normal; font-size: 12px; }
   .hk-st.bad { color: var(--danger); }
   .hk-st.ok { color: #2e7d32; }
+  .sp-sync { padding: 2px 8px 10px; font-size: 13px; }
+  .sp-sync p { margin: 0 0 8px; color: var(--muted); line-height: 1.4; }
+  .sp-sync p b { color: var(--ink); font-weight: 600; }
+  .sp-sync .bad { color: var(--danger); }
+  .sp-sync .btns { display: flex; gap: 6px; flex-wrap: wrap; }
+  .sp-sync button { font-size: 13px; padding: 5px 10px; }
+  .sp-sync code { font-size: 12px; background: #f3f1ec; padding: 1px 4px; border-radius: 4px; }
   .opt { display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer; padding: 0 6px; }
   .opt input { accent-color: var(--ink); width: 16px; height: 16px; }
   .val { min-width: 34px; font-variant-numeric: tabular-nums; }
@@ -123,6 +130,15 @@
           <select id="hk_toggle" data-key="hotkey_toggle"></select><em class="hk-st" data-st="toggle"></em></div>
         <div class="hk-row"><span><b>Átkattintható mód</b><small>Be- és kikapcsolás – így nem kell a vezérlőt vagy a tálcát keresni.</small></span>
           <select id="hk_ct" data-key="hotkey_clickthrough"></select><em class="hk-st" data-st="clickthrough"></em></div>
+      </div>
+      <div class="sp-title" id="sync">Szinkron Google-fiókkal</div>
+      <div class="sp-sync">
+        <p id="syncText">…</p>
+        <div class="btns">
+          <button class="primary" id="btnLogin" hidden>Bejelentkezés Google-lel</button>
+          <button id="btnSyncNow" hidden>Szinkron most</button>
+          <button id="btnLogout" hidden>Kijelentkezés</button>
+        </div>
       </div>
     </div>
   </div>
@@ -273,7 +289,9 @@ async function refresh() {
     const data = await api('GET', '/api/notes');
     const doneCount = data.notes.filter(n => n.done).length;
     setStatus(true, `Kapcsolódva · ${data.notes.length - doneCount} post-it` + (doneCount ? ` · ${doneCount} kész` : '') +
-              (data.hidden_all ? ` · most elrejtve${hkToggleLabel ? ' (visszahozás: ' + hkToggleLabel + ' vagy „Mind mutat”)' : ''}` : ''));
+              (data.hidden_all ? ` · most elrejtve${hkToggleLabel ? ' (visszahozás: ' + hkToggleLabel + ' vagy „Mind mutat”)' : ''}` : '') +
+              syncBadge(data.sync));
+    showSync(data.sync);
     if (data.rev !== lastRev) { lastRev = data.rev; render(data.notes); }
     setCT(!!data.clickthrough);
     setHiddenAll(!!data.hidden_all);
@@ -372,6 +390,61 @@ autostart.onchange = async () => {
   try { const s = await api('PATCH', '/api/settings', { autostart: autostart.checked }); autostart.checked = s.autostart; }
   catch (e) { setStatus(false, 'Nem sikerült módosítani az automatikus indítást'); loadSettings(); }
 };
+
+// --- Google-szinkron ---
+function syncBadge(s) {
+  if (!s) return '';
+  if (s.need_relogin) return ' · ☁ jelentkezz be újra';
+  if (!s.signed_in) return '';
+  if (s.error) return ' · ☁ nincs szinkronban';
+  return s.last_sync ? ' · ☁ szinkronban' : ' · ☁ szinkronizálás…';
+}
+function fmtTime(t) {
+  const d = new Date(t * 1000), now = new Date();
+  const hm = d.toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === now.toDateString() ? 'ma ' + hm : d.toLocaleDateString('hu-HU') + ' ' + hm;
+}
+function showSync(s) {
+  if (!s) return;
+  const t = document.getElementById('syncText');
+  const login = document.getElementById('btnLogin'), now = document.getElementById('btnSyncNow'),
+        logout = document.getElementById('btnLogout');
+  t.replaceChildren();
+  const line = (text, cls) => { const span = document.createElement('span'); span.textContent = text; if (cls) span.className = cls; t.append(span); t.append(document.createElement('br')); };
+  if (!s.configured) {
+    line('Még nincs beállítva: ' + s.config_error, 'bad');
+    line('A teendők a README „Szinkron Google-fiókkal” részében vannak.');
+  } else if (!s.signed_in) {
+    if (s.need_relogin) line('A Google-hozzáférés lejárt vagy visszavonták – jelentkezz be újra.', 'bad');
+    line('A cetlik szövege a Google Drive-od rejtett alkalmazásmappájába kerül, így minden gépeden ugyanazok lesznek. A hely, méret és szín gépenként külön marad.');
+  } else {
+    const who = document.createElement('b'); who.textContent = s.email || 'Google-fiók';
+    t.append('Bejelentkezve: ', who); t.append(document.createElement('br'));
+    if (s.busy) line('Szinkronizálás…');
+    else if (s.error) line(s.error, 'bad');
+    else line(s.last_sync ? 'Utolsó szinkron: ' + fmtTime(s.last_sync) : 'Szinkronizálás…');
+  }
+  t.lastChild?.nodeName === 'BR' && t.lastChild.remove();
+  login.hidden = !s.configured || s.signed_in;
+  now.hidden = logout.hidden = !s.signed_in;
+}
+document.getElementById('btnLogin').onclick = async () => {
+  try { const r = await api('POST', '/api/sync/login', {}); location.href = r.url; }
+  catch (e) { setStatus(false, 'Nem sikerült elindítani a bejelentkezést'); }
+};
+document.getElementById('btnSyncNow').onclick = async () => {
+  try { showSync(await api('POST', '/api/sync/now', {})); setTimeout(refresh, 1500); }
+  catch (e) { setStatus(false, 'Nem sikerült'); }
+};
+document.getElementById('btnLogout').onclick = async () => {
+  if (!confirm('Kijelentkezel a Google-fiókból? A cetlik ezen a gépen megmaradnak, de nem szinkronizálódnak tovább.')) return;
+  try { showSync(await api('POST', '/api/sync/logout', {})); refresh(); }
+  catch (e) { setStatus(false, 'Nem sikerült'); }
+};
+if (location.hash === '#sync') {  // bejelentkezés után ide jövünk vissza: mutassuk az állapotot
+  panel.hidden = false;
+  history.replaceState(null, '', location.pathname);
+}
 
 loadSettings();
 refresh();

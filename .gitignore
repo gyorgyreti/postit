@@ -3,6 +3,11 @@ notes.json
 notes.json.tmp
 settings.json
 postit.log
+sync.json
+sync.json.tmp
+google_token.json
+google_token.json.tmp
+google_client.json
 
 # Python
 __pycache__/

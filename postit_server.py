@@ -28,34 +28,52 @@ API:
   POST   /api/arrange                -> rendezés: {"mode": "grid"|"cascade"|"right"|"top"|
                                                    "color"|"board"|"straighten"}
   POST   /api/shutdown               -> program leállítása
+  GET    /api/sync                   -> Google-szinkron állapota
+  POST   /api/sync/login             -> {"url": ...}: a Google bejelentkező oldala
+  POST   /api/sync/now               -> szinkron azonnal
+  POST   /api/sync/logout            -> kijelentkezés (a cetlik a gépen maradnak)
+  GET    /oauth/callback             -> ide irányít vissza a Google
 
 Mezők: text, color (#rrggbb), x, y, w, h, rotation (-180..180 fok), opacity (0.2-1),
        topmost (bool), visible (bool), done (bool – kész), font_size (8-48)
 """
 
 import argparse
+import base64
+import hashlib
 import json
 import math
 import os
 import random
 import re
+import secrets
 import socket
 import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 3
+VERSION = 4
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(HERE, "notes.json")
 HTML_FILE = os.path.join(HERE, "index.html")
 LOG_FILE = os.path.join(HERE, "postit.log")
 SETTINGS_FILE = os.path.join(HERE, "settings.json")
+SYNC_FILE = os.path.join(HERE, "sync.json")             # szinkron állapota: törlések, gépazonosító
+TOKEN_FILE = os.path.join(HERE, "google_token.json")    # bejelentkezés (Windowson DPAPI-val titkosítva)
+CLIENT_FILE = os.path.join(HERE, "google_client.json")  # a Google Cloud Console-ból letöltött OAuth-kliens
+
+# Közös tartalom (szinkronizálódik) és saját megjelenés (gépenként külön; új cetlinél kiinduló érték)
+CONTENT_KEYS = ("text", "done")
+LOOK_KEYS = ("color", "x", "y", "w", "h", "rotation", "opacity", "font_size", "topmost")
+TOMBSTONE_DAYS = 90  # ennyi ideig emlékszünk egy törlésre (hogy egy másik gép ne hozza vissza)
 
 # Átkattintható mód: ennyire halványodnak el a post-itek, és ekkora lyuk nyílik az egér körül
 CT_OPACITY = 1.0  # átkattintható módban nem halványodik (1.0 = változatlan)
@@ -188,7 +206,42 @@ class Store:
         self.notes = {}  # id -> dict (beszúrási sorrendben)
         self.rev = 0
         self.notify = notify  # notify(nid): a megjelenítő frissítése
+        self.deleted = {}     # id -> törlés ideje (a szinkronhoz)
+        self.meta = {}        # sync.json: gépazonosító, a távoli fájl verziója stb.
+        self.author = ""      # a bejelentkezett Google-fiók e-mail-címe (ki módosította utoljára)
+        self.on_content = None  # tartalmi változáskor hívódik (a szinkron indításához)
         self._load()
+        self._load_meta()
+
+    def _load_meta(self):
+        try:
+            with open(SYNC_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                self.deleted = {str(k): float(v) for k, v in (data.pop("deleted", None) or {}).items()}
+                self.meta = data
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        if not self.meta.get("machine"):
+            self.meta["machine"] = uuid.uuid4().hex[:12]
+            self._save_meta()
+
+    def _save_meta(self):
+        tmp = SYNC_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(dict(self.meta, deleted=self.deleted), f, ensure_ascii=False, indent=2)
+        os.replace(tmp, SYNC_FILE)
+
+    def set_meta(self, **kw):
+        with self.lock:
+            if any(self.meta.get(k) != v for k, v in kw.items()):
+                self.meta.update(kw)
+                self._save_meta()
+
+    def _touch(self, note):
+        """Tartalmi módosítás: idő és szerző (ütközésnél cetlinként a frissebb nyer)."""
+        note["updated"] = round(time.time(), 3)
+        note["by"] = self.author
 
     def _load(self):
         if not os.path.exists(DATA_FILE):
@@ -203,6 +256,11 @@ class Store:
                     note["rotation"] = natural_tilt()
                 note.update(clean(item))
                 note["id"] = nid
+                try:
+                    note["updated"] = float(item.get("updated") or 0)
+                except (TypeError, ValueError):
+                    note["updated"] = 0.0
+                note["by"] = str(item.get("by") or "")
                 self.notes[nid] = note
         except Exception:
             log_exception(*sys.exc_info())
@@ -213,9 +271,11 @@ class Store:
             json.dump(list(self.notes.values()), f, ensure_ascii=False, indent=2)
         os.replace(tmp, DATA_FILE)
 
-    def _changed(self, nid, notify):
+    def _changed(self, nid, notify, content=False):
         self.rev += 1
         self._save()
+        if content and self.on_content:
+            self.on_content()
         if notify:
             self.notify(nid)
 
@@ -239,8 +299,9 @@ class Store:
             note["rotation"] = natural_tilt()  # mint a valóságban: sosem teljesen egyenes
             note.update(clean(data or {}))
             note["id"] = nid
+            self._touch(note)
             self.notes[nid] = note
-            self._changed(nid, True)
+            self._changed(nid, True, content=True)
             return dict(note)
 
     def update(self, nid, data, notify=True):
@@ -250,8 +311,11 @@ class Store:
                 return None
             changes = clean(data)
             if any(note.get(k) != v for k, v in changes.items()):
+                content = any(k in CONTENT_KEYS and note.get(k) != v for k, v in changes.items())
                 note.update(changes)
-                self._changed(nid, notify)
+                if content:
+                    self._touch(note)
+                self._changed(nid, notify, content)
             return dict(note)
 
     def update_all(self, data):
@@ -266,8 +330,64 @@ class Store:
         with self.lock:
             if self.notes.pop(nid, None) is None:
                 return False
-            self._changed(nid, True)
+            self.deleted[nid] = round(time.time(), 3)
+            self._save_meta()
+            self._changed(nid, True, content=True)
             return True
+
+    # --- szinkron ---
+    def sync_view(self):
+        """A helyi tartalom a szinkronhoz: id -> bejegyzés (törlésnél {"deleted": True, ...})."""
+        with self.lock:
+            out = {nid: {"deleted": True, "updated": t} for nid, t in self.deleted.items()}
+            for nid, n in self.notes.items():
+                out[nid] = {"text": n["text"], "done": n["done"], "updated": n.get("updated", 0.0),
+                            "by": n.get("by", ""), "look": {k: n[k] for k in LOOK_KEYS}}
+            return out
+
+    def apply_remote(self, entries):
+        """A szinkronban nyertes távoli bejegyzések átvétele. Ha közben helyben frissebb
+        módosítás történt, az marad (a következő szinkron feltölti)."""
+        changed = []
+        with self.lock:
+            for nid, e in entries.items():
+                cur = self.notes.get(nid)
+                cur_t = cur.get("updated", 0.0) if cur else self.deleted.get(nid, 0.0)
+                if e["updated"] < cur_t:
+                    continue
+                if e.get("deleted"):
+                    self.deleted[nid] = e["updated"]
+                    if cur is not None:
+                        del self.notes[nid]
+                        changed.append(nid)
+                    continue
+                self.deleted.pop(nid, None)
+                done = bool(e["done"])
+                if cur is None:  # új cetli egy másik gépről: az ottani megjelenéssel indul
+                    cur = dict(DEFAULTS)
+                    cur.update(clean(e.get("look") or {}))
+                    cur["id"] = nid
+                    cur["visible"] = not done
+                    self.notes[nid] = cur
+                elif cur["done"] != done:  # másik gépen lett kész / visszavonva
+                    cur["visible"] = not done
+                cur.update(text=str(e["text"]), done=done, updated=e["updated"], by=str(e.get("by", "")))
+                changed.append(nid)
+            self._save_meta()
+            if changed:
+                self.rev += 1
+                self._save()
+        for nid in changed:
+            self.notify(nid)
+        return len(changed)
+
+    def prune_deleted(self, cutoff):
+        with self.lock:
+            old = [nid for nid, t in self.deleted.items() if t < cutoff]
+            for nid in old:
+                del self.deleted[nid]
+            if old:
+                self._save_meta()
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +500,11 @@ class NoteItem(QGraphicsObject):
         self.proxy.setAcceptedMouseButtons(Qt.NoButton)
         self.editor.viewport().setCursor(Qt.SizeAllCursor)
         self.editor.installEventFilter(self)
+        # A szövegmező a papír aljáig ér, a jobb alsó sarokba is benyúlik: szerkesztés közben
+        # a sarokban kezdett húzás ott is átméretez (lásd sceneEventFilter)
+        self._grip_filter_on = False
+        self._grip_hover = False
+        self._resizing = False
         # A szövegmező saját menüje a cetli ablakába ágyazva jelenne meg (levágva) – helyette
         # önálló, magyar menüt nyitunk
         self.editor.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -389,7 +514,7 @@ class NoteItem(QGraphicsObject):
     def set_size(self, w, h):
         self.prepareGeometryChange()
         self.w, self.h = w, h
-        self.proxy.setGeometry(QRectF(10, HEADER + 4, w - 20, h - HEADER - 4 - GRIP))
+        self.proxy.setGeometry(QRectF(10, HEADER + 4, w - 20, h - HEADER - 4 - 6))
         self.setTransformOriginPoint(w / 2, h / 2)
         self.setPos(-w / 2, -h / 2)
         if hasattr(self, "done_overlay"):
@@ -619,6 +744,9 @@ class NoteItem(QGraphicsObject):
         fresh = not self.editing
         if fresh:
             self.editing = True
+            if not self._grip_filter_on and self.scene() is not None:
+                self.proxy.installSceneEventFilter(self)
+                self._grip_filter_on = True
             self.proxy.setAcceptedMouseButtons(Qt.AllButtons)
             ed.viewport().setCursor(Qt.IBeamCursor)
             self.update()
@@ -643,7 +771,9 @@ class NoteItem(QGraphicsObject):
             return
         self.editing = False
         self.proxy.setAcceptedMouseButtons(Qt.NoButton)
+        self._grip_hover = False
         self.editor.viewport().setCursor(Qt.SizeAllCursor)
+        self.editor.verticalScrollBar().unsetCursor()
         self.editor.clearFocus()
         if self.win.save_timer.isActive():
             self.win.save_timer.stop()
@@ -659,6 +789,55 @@ class NoteItem(QGraphicsObject):
             if ev.type() == QEvent.FocusOut and ev.reason() != Qt.PopupFocusReason:
                 self.stop_edit()
         return False
+
+    def sceneEventFilter(self, watched, ev):
+        """Szerkesztés közben a jobb alsó sarok (átméretezés) a szövegmező fölött is működik.
+        A jelenet eseményeit szűrjük: a beágyazott widgetnek továbbított események
+        képernyő-koordinátái nem megbízhatók."""
+        if watched is not self.proxy or not self.editing:
+            return False
+        from PySide6.QtCore import QEvent
+        t = ev.type()
+        if self.mode == "resize":
+            if t == QEvent.GraphicsSceneMouseMove:
+                if not self._resizing:  # az átméretezés közben érkező újabb mozgást kihagyjuk
+                    self._resizing = True
+                    try:
+                        self.win.do_resize(ev.screenPos())
+                    finally:
+                        self._resizing = False
+                return True
+            if t == QEvent.GraphicsSceneMouseRelease:
+                self.mode = None
+                self.win.do_resize(ev.screenPos())  # pontosan az elengedés helyéig
+                self.win.end_resize()
+                return True
+            return False
+        if t not in (QEvent.GraphicsSceneMousePress, QEvent.GraphicsSceneMouseMove, QEvent.GraphicsSceneHoverMove):
+            return False
+        in_grip = self.grip_rect().contains(self.mapFromItem(self.proxy, ev.pos()))
+        if t == QEvent.GraphicsSceneMousePress:
+            if ev.button() == Qt.LeftButton and in_grip:
+                self.mode = "resize"
+                self.win.begin_resize(ev.screenPos())
+                ev.accept()
+                return True
+            return False
+        self._set_grip_hover(in_grip)
+        return False
+
+    def _set_grip_hover(self, on):
+        """Átméretező kurzor a sarokban (a szövegmező és a görgetősáv fölött is)."""
+        if on == self._grip_hover:
+            return
+        self._grip_hover = on
+        vp, sb = self.editor.viewport(), self.editor.verticalScrollBar()
+        if on:
+            vp.setCursor(Qt.SizeFDiagCursor)
+            sb.setCursor(Qt.SizeFDiagCursor)
+        else:
+            vp.setCursor(Qt.IBeamCursor if self.editing else Qt.SizeAllCursor)
+            sb.unsetCursor()
 
     # --- egér ---
     def hover_tip(self, p):
@@ -1042,7 +1221,7 @@ class UI:
         self.session_watcher = None
         if sys.platform == "win32":
             try:  # gép feloldásakor / felébredéskor visszajönnek az elrejtett cetlik
-                self.session_watcher = SessionWatcher(lambda: self.set_hide_all(False))
+                self.session_watcher = SessionWatcher(self._on_resume)
             except Exception:
                 log_exception(*sys.exc_info())
         for nid in store.ids():
@@ -1064,6 +1243,12 @@ class UI:
             self.set_hide_all(True)
         elif action == "clickthrough":
             self.set_clickthrough(not self.clickthrough)
+
+    def _on_resume(self):
+        """Gép feloldása / felébredés: elrejtett cetlik vissza, és szinkron (más gépen is dolgozhattál)."""
+        self.set_hide_all(False)
+        if SYNC:
+            SYNC.kick()
 
     def set_hide_all(self, on):
         """Minden cetli ideiglenes elrejtése/visszahozása (a cetlik saját beállítása nem változik)."""
@@ -1557,6 +1742,404 @@ class SessionWatcher(QAbstractNativeEventFilter):
         return False, 0
 
 
+# ---------------------------------------------------------------------------
+# Szinkron Google-fiókkal (a felhasználó saját Drive-jának rejtett alkalmazásmappájába)
+# ---------------------------------------------------------------------------
+def merge_notes(local, remote, now=None):
+    """Cetlinként a frissebb módosítás nyer (egyenlőségnél a távoli). A régi törléseket elfelejti.
+    Visszaad: (az új távoli állapot, a helyben átveendő bejegyzések)."""
+    cutoff = (now or time.time()) - TOMBSTONE_DAYS * 86400
+    out, to_local = {}, {}
+    for nid in set(local) | set(remote):
+        mine, theirs = local.get(nid), remote.get(nid)
+        if theirs is None:
+            win = mine
+        elif mine is None:
+            win = theirs
+        else:
+            win = mine if mine["updated"] > theirs["updated"] else theirs
+        if win.get("deleted") and win["updated"] < cutoff:
+            continue
+        out[nid] = win
+        if win is theirs and (mine is None or _content(mine) != _content(theirs)):
+            to_local[nid] = theirs
+    return out, to_local
+
+
+def _content(e):
+    return (bool(e.get("deleted")), e.get("text"), bool(e.get("done")))
+
+
+def clean_remote(doc):
+    """A Drive-ról letöltött fájl ellenőrzése: csak érvényes bejegyzések maradnak."""
+    out = {}
+    notes = doc.get("notes") if isinstance(doc, dict) else None
+    for nid, e in (notes.items() if isinstance(notes, dict) else ()):
+        if not isinstance(e, dict) or not re.match(r"^[0-9a-f]{1,32}$", str(nid)):
+            continue
+        try:
+            t = float(e.get("updated") or 0)
+        except (TypeError, ValueError):
+            continue
+        if e.get("deleted"):
+            out[nid] = {"deleted": True, "updated": t}
+        else:
+            look = e.get("look") if isinstance(e.get("look"), dict) else {}
+            out[nid] = {"text": str(e.get("text") or ""), "done": bool(e.get("done")), "updated": t,
+                        "by": str(e.get("by") or ""), "look": {k: v for k, v in look.items() if k in LOOK_KEYS}}
+    return out
+
+
+def _dpapi(data, protect):
+    """Windows DPAPI: csak ugyanez a Windows-felhasználó tudja visszafejteni."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, dst = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), Blob()
+    crypt32 = ctypes.windll.crypt32
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(src), "Post-it" if protect else None, None, None, None, 0x1, ctypes.byref(dst)):
+        raise OSError("DPAPI hiba: %d" % ctypes.GetLastError())
+    try:
+        return ctypes.string_at(dst.pbData, dst.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(dst.pbData)
+
+
+class AuthExpired(Exception):
+    """A Google visszavonta a hozzáférést: újra be kell jelentkezni."""
+
+
+class Syncer(threading.Thread):
+    AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+    TOKEN_URL = "https://oauth2.googleapis.com/token"
+    REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+    FILES = "https://www.googleapis.com/drive/v3/files"
+    UPLOAD = "https://www.googleapis.com/upload/drive/v3/files"
+    SCOPE_DRIVE = "https://www.googleapis.com/auth/drive.appdata"
+    FILE_NAME = "postit.json"
+    POLL = 60  # másodpercenként rákérdez, változott-e a távoli fájl (ez egy apró kérés)
+
+    def __init__(self, store):
+        super().__init__(daemon=True)
+        self.store = store
+        self.tlock = threading.RLock()  # token és állapot
+        self.wake = threading.Event()
+        self.next_at = time.time() + 1
+        self.dirty, self.dirty_since = True, 0.0
+        self.pending = {}  # state -> (code_verifier, redirect_uri, idő)
+        self.busy = False
+        self.error = ""
+        self.need_relogin = False
+        self.last_ok = None
+        self.backoff = 0
+        self.token = self._load_token()
+        store.author = (self.token or {}).get("email", "")
+        store.on_content = self.mark_dirty
+
+    # --- beállítás és token ---
+    @staticmethod
+    def client():
+        """(client_id, client_secret) vagy (None, hibaüzenet)."""
+        try:
+            with open(CLIENT_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+        except OSError:
+            return None, "Hiányzik a google_client.json a program mappájából."
+        except ValueError:
+            return None, "A google_client.json nem érvényes JSON."
+        c = data.get("installed") if isinstance(data, dict) else None
+        if not isinstance(c, dict):
+            return None, "A google_client.json nem asztali alkalmazás (Desktop app) típusú OAuth-kliens."
+        if not c.get("client_id") or not c.get("client_secret"):
+            return None, "A google_client.json-ból hiányzik a client_id vagy a client_secret."
+        return (c["client_id"], c["client_secret"]), ""
+
+    @staticmethod
+    def _load_token():
+        try:
+            with open(TOKEN_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if "dpapi" in data:
+                data = json.loads(_dpapi(base64.b64decode(data["dpapi"]), False).decode("utf-8"))
+            return data if data.get("refresh_token") else None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def _save_token(self):
+        if self.token is None:
+            try:
+                os.remove(TOKEN_FILE)
+            except OSError:
+                pass
+            return
+        raw = json.dumps(self.token).encode("utf-8")
+        data = {"dpapi": base64.b64encode(_dpapi(raw, True)).decode()} if sys.platform == "win32" else self.token
+        tmp = TOKEN_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, TOKEN_FILE)
+
+    def status(self):
+        # zár nélkül: tokenfrissítés (hálózat) közben se akadjon meg a vezérlő
+        creds, err = self.client()
+        tok = self.token
+        return {"configured": creds is not None, "config_error": err,
+                "signed_in": tok is not None, "email": (tok or {}).get("email", ""),
+                "busy": self.busy, "error": self.error, "need_relogin": self.need_relogin,
+                "last_sync": self.last_ok}
+
+    # --- bejelentkezés (OAuth 2.0, asztali alkalmazás: loopback + PKCE) ---
+    def login_url(self, redirect_uri):
+        creds, err = self.client()
+        if creds is None:
+            raise ValueError(err)
+        state = secrets.token_urlsafe(24)
+        verifier = secrets.token_urlsafe(64)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        with self.tlock:
+            now = time.time()
+            self.pending = {k: v for k, v in self.pending.items() if now - v[2] < 900}
+            self.pending[state] = (verifier, redirect_uri, now)
+        return self.AUTH_URL + "?" + urllib.parse.urlencode({
+            "client_id": creds[0], "redirect_uri": redirect_uri, "response_type": "code",
+            "scope": "openid email " + self.SCOPE_DRIVE, "code_challenge": challenge,
+            "code_challenge_method": "S256", "state": state, "access_type": "offline",
+            "prompt": "consent select_account"})
+
+    def finish_login(self, code, state):
+        """A Google visszairányítása után: kód beváltása tokenre. Hibánál ValueError (magyar üzenettel)."""
+        with self.tlock:
+            item = self.pending.pop(state, None)
+        if item is None:
+            raise ValueError("A bejelentkezés lejárt vagy érvénytelen. Kezdd újra a vezérlőből.")
+        creds, err = self.client()
+        if creds is None:
+            raise ValueError(err)
+        verifier, redirect_uri, _ = item
+        tok = self._token_request({"code": code, "client_id": creds[0], "client_secret": creds[1],
+                                   "redirect_uri": redirect_uri, "grant_type": "authorization_code",
+                                   "code_verifier": verifier})
+        granted = tok.get("scope", "").split()
+        if self.SCOPE_DRIVE not in granted:
+            names = ", ".join(s.rsplit("/", 1)[-1] for s in granted) or "semmi"
+            raise ValueError("A Google nem adott Drive-hozzáférést (most megadott jogosultságok: %s). "
+                             "Ha a Google jóváhagyó oldalán van Drive-os jelölőnégyzet, pipáld be. Ha nincs, "
+                             "a Google Cloud-beállítás valószínűleg még nem lépett életbe (ez akár egy órát is "
+                             "tarthat): várj egy kicsit, és próbáld újra." % names)
+        if not tok.get("refresh_token"):
+            raise ValueError("A Google nem adott tartós hozzáférést. Próbáld újra.")
+        email = ""
+        try:  # az id_token közvetlenül a Google-től jön (TLS), ezért elég kiolvasni
+            payload = tok["id_token"].split(".")[1]
+            email = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("email", "")
+        except (KeyError, IndexError, ValueError):
+            pass
+        with self.tlock:
+            self.token = {"refresh_token": tok["refresh_token"], "access_token": tok.get("access_token", ""),
+                          "expires": time.time() + float(tok.get("expires_in", 0)), "email": email}
+            self._save_token()
+            self.need_relogin, self.error = False, ""
+        self.store.author = email
+        if self.store.meta.get("account") != email:  # másik fiók: a távoli fájlt újra le kell tölteni
+            self.store.set_meta(account=email, version=None)
+        self.dirty = True
+        self.kick()
+        return email
+
+    def logout(self):
+        with self.tlock:
+            tok, self.token = self.token, None
+            self._save_token()
+            self.error, self.need_relogin, self.last_ok = "", False, None
+        self.store.author = ""
+        self.store.set_meta(version=None)
+        if tok:
+            try:
+                self._http("POST", self.REVOKE_URL, form={"token": tok["refresh_token"]}, auth=False, timeout=8)
+            except Exception:
+                pass  # ha nincs net, a token akkor is törlődött a gépről
+
+    def _token_request(self, form):
+        try:
+            return json.loads(self._http("POST", self.TOKEN_URL, form=form, auth=False))
+        except HttpError as e:
+            if e.code in (400, 401):
+                raise AuthExpired(e.detail())
+            raise
+
+    def _access_token(self):
+        with self.tlock:
+            tok = self.token
+            if tok is None:
+                raise AuthExpired("nincs bejelentkezve")
+            if tok.get("access_token") and tok.get("expires", 0) > time.time() + 60:
+                return tok["access_token"]
+            creds, err = self.client()
+            if creds is None:
+                raise ValueError(err)
+            new = self._token_request({"client_id": creds[0], "client_secret": creds[1],
+                                       "refresh_token": tok["refresh_token"], "grant_type": "refresh_token"})
+            tok["access_token"] = new["access_token"]
+            tok["expires"] = time.time() + float(new.get("expires_in", 3600))
+            return tok["access_token"]
+
+    def _http(self, method, url, data=None, headers=None, form=None, auth=True, timeout=20, retry=True):
+        hdrs = dict(headers or {})
+        if form is not None:
+            data = urllib.parse.urlencode(form).encode()
+            hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+        if auth:
+            hdrs["Authorization"] = "Bearer " + self._access_token()
+        req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            body = e.read()
+            if auth and e.code == 401 and retry:  # lejárt a hozzáférési token: frissítés, újra
+                with self.tlock:
+                    if self.token:
+                        self.token["expires"] = 0
+                return self._http(method, url, data, headers, None, auth, timeout, False)
+            raise HttpError(e.code, body)
+
+    # --- Drive ---
+    def _list_files(self):
+        q = urllib.parse.urlencode({"spaces": "appDataFolder", "orderBy": "createdTime",
+                                    "q": "name='%s' and trashed=false" % self.FILE_NAME,
+                                    "fields": "files(id,version)"})
+        return json.loads(self._http("GET", self.FILES + "?" + q)).get("files", [])
+
+    def _download(self, fid):
+        try:
+            return clean_remote(json.loads(self._http("GET", "%s/%s?alt=media" % (self.FILES, fid)).decode("utf-8")))
+        except ValueError:
+            return {}  # sérült fájl: felülírjuk a helyes összefésült állapottal
+
+    def _upload(self, fid, body):
+        if fid:
+            try:
+                return json.loads(self._http("PATCH", "%s/%s?uploadType=media&fields=id,version" % (self.UPLOAD, fid),
+                                             body, {"Content-Type": "application/json"}))
+            except HttpError as e:
+                if e.code != 404:
+                    raise
+        boundary = "postit" + secrets.token_hex(8)
+        meta = json.dumps({"name": self.FILE_NAME, "parents": ["appDataFolder"], "mimeType": "application/json"})
+        multipart = ("--{b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{m}\r\n"
+                     "--{b}\r\nContent-Type: application/json\r\n\r\n").format(b=boundary, m=meta).encode()
+        multipart += body + ("\r\n--%s--" % boundary).encode()
+        return json.loads(self._http("POST", self.UPLOAD + "?uploadType=multipart&fields=id,version", multipart,
+                                     {"Content-Type": "multipart/related; boundary=" + boundary}))
+
+    # --- ütemezés ---
+    def mark_dirty(self):
+        """Helyi tartalmi változás: pár másodperc múlva (gépelés közben legfeljebb 15 mp-enként) feltölt."""
+        now = time.time()
+        with self.tlock:
+            if not self.dirty:
+                self.dirty, self.dirty_since = True, now
+            self.next_at = min(now + 3, max(self.dirty_since + 15, now))
+        self.wake.set()
+
+    def kick(self):
+        with self.tlock:
+            self.next_at = time.time()
+        self.wake.set()
+
+    def run(self):
+        while True:
+            wait = self.next_at - time.time()
+            if wait > 0:
+                self.wake.wait(wait)
+                self.wake.clear()
+                continue
+            self.next_at = time.time() + self.POLL
+            if self.token is None:
+                continue
+            self.busy = True
+            try:
+                self.sync_once()
+                self.error, self.backoff, self.last_ok = "", 0, time.time()
+            except AuthExpired:
+                with self.tlock:
+                    self.token = None
+                    self._save_token()
+                    self.need_relogin, self.error = True, ""
+                self.store.author = ""
+            except (urllib.error.URLError, socket.timeout, ConnectionError):
+                self.error = "Nincs kapcsolat a Google-lel – később újrapróbálja."
+                self._retry_later()
+            except HttpError as e:
+                if e.code == 429 or e.code >= 500:
+                    self.error = "A Google most nem elérhető – később újrapróbálja."
+                else:
+                    log_exception(*sys.exc_info())
+                    self.error = "Szinkronhiba (%s) – később újrapróbálja." % e.detail()
+                self._retry_later()
+            except Exception:
+                log_exception(*sys.exc_info())
+                self.error = "Szinkronhiba (részletek: postit.log) – később újrapróbálja."
+                self._retry_later()
+            finally:
+                self.busy = False
+
+    def _retry_later(self):
+        self.dirty = True
+        self.backoff = min(300, max(15, self.backoff * 2))
+        self.next_at = time.time() + self.backoff
+
+    def sync_once(self):
+        files = self._list_files()
+        if (not self.dirty and len(files) == 1 and files[0].get("version")
+                and files[0]["version"] == self.store.meta.get("version")):
+            return  # se itt, se a Drive-on nem változott semmi
+        self.dirty = False
+        remote = {}
+        for f in files:  # ha két gép egyszerre hozta létre, több fájl is lehet: összefésüljük
+            remote = merge_notes(self._download(f["id"]), remote)[0] if remote else self._download(f["id"])
+        local = self.store.sync_view()
+        out, to_local = merge_notes(local, remote)
+        if to_local:
+            self.store.apply_remote(to_local)
+        self.store.prune_deleted(time.time() - TOMBSTONE_DAYS * 86400)
+        fid = files[0]["id"] if files else None
+        version = files[0].get("version") if files else None
+        if out != remote or len(files) != 1:
+            body = json.dumps({"format": 1, "notes": out, "saved_at": round(time.time(), 3),
+                               "saved_on": socket.gethostname()}, ensure_ascii=False).encode("utf-8")
+            res = self._upload(fid, body)
+            fid, version = res.get("id"), res.get("version")
+            for f in files:
+                if f["id"] != fid:
+                    try:
+                        self._http("DELETE", "%s/%s" % (self.FILES, f["id"]))
+                    except HttpError:
+                        pass
+        self.store.set_meta(version=version)
+
+
+class HttpError(Exception):
+    def __init__(self, code, body):
+        super().__init__("HTTP %d" % code)
+        self.code, self.body = code, body
+
+    def detail(self):
+        try:
+            d = json.loads(self.body.decode("utf-8"))
+            return d.get("error_description") or str(d.get("error"))
+        except (ValueError, AttributeError):
+            return "HTTP %d" % self.code
+
+
+SYNC = None  # Syncer
+
+
 HOTKEYS = None  # HotkeyThread, ha Windowson fut
 HIDE_STATE = {"on": False}  # gyorsbillentyűvel ideiglenesen elrejtve (nem mentődik)
 
@@ -1638,9 +2221,14 @@ class Handler(BaseHTTPRequestHandler):
             snap = self.store.snapshot()
             snap["clickthrough"] = APP_SETTINGS["clickthrough"]
             snap["hidden_all"] = HIDE_STATE["on"]
+            snap["sync"] = SYNC.status() if SYNC else None
             self._send(200, snap)
         elif path == "/api/settings":
             self._send(200, settings())
+        elif path == "/api/sync":
+            self._send(200, SYNC.status() if SYNC else {})
+        elif path == "/oauth/callback":
+            self._oauth_callback()
         elif path == "/api/version":
             self._send(200, {"version": VERSION, "arrange_modes": ARRANGE_MODES})
         else:
@@ -1678,8 +2266,46 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/shutdown":
             self._send(200, {"ok": True})
             self.bridge.quit.emit()
+        elif path == "/api/sync/login" and SYNC:
+            try:
+                url = SYNC.login_url("http://127.0.0.1:%d/oauth/callback" % self.port)
+            except ValueError as exc:
+                return self._send(400, {"error": str(exc)})
+            self._send(200, {"url": url})
+        elif path == "/api/sync/now" and SYNC:
+            SYNC.dirty = True
+            SYNC.kick()
+            self._send(200, SYNC.status())
+        elif path == "/api/sync/logout" and SYNC:
+            SYNC.logout()
+            self._send(200, SYNC.status())
         else:
             self._send(404, {"error": "not found"})
+
+    def _oauth_callback(self):
+        """Ide irányít vissza a Google a bejelentkezés után."""
+        q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+        get = lambda k: (q.get(k) or [""])[0]
+        if get("error"):
+            ok, msg = False, ("A bejelentkezést megszakítottad." if get("error") == "access_denied"
+                              else "A Google hibát jelzett: " + get("error"))
+        elif not SYNC:
+            ok, msg = False, "A szinkron nem érhető el."
+        else:
+            try:
+                email = SYNC.finish_login(get("code"), get("state"))
+                ok, msg = True, "Sikeres bejelentkezés" + (": " + email if email else "") + ". A szinkron elindult."
+            except (ValueError, AuthExpired, HttpError, OSError) as exc:
+                ok, msg = False, "A bejelentkezés nem sikerült: " + (exc.detail() if isinstance(exc, HttpError) else str(exc))
+        import html
+        page = ("<!DOCTYPE html><meta charset='utf-8'><title>Post-it – Google-fiók</title>"
+                "%s<body style='font:16px Segoe UI,sans-serif;background:#f4f2ee;color:#2b2a28;"
+                "display:grid;place-items:center;height:90vh'><div style='background:#fff;padding:28px 36px;"
+                "border-radius:12px;border:1px solid #e4e0d8;max-width:520px'><p style='font-size:18px'>%s %s</p>"
+                "<p><a href='/#sync'>Vissza a vezérlőbe</a></p></div>"
+                % ("<meta http-equiv='refresh' content='2;url=/#sync'>" if ok else "",
+                   "✓" if ok else "⚠", html.escape(msg)))
+        self._send(200, body=page.encode("utf-8"), ctype="text/html; charset=utf-8")
 
     def do_PATCH(self):
         if not self._guard():
@@ -1796,6 +2422,8 @@ def main():
     bridge = Bridge()
     store = Store(notify=bridge.sync.emit)
     Handler.store, Handler.bridge = store, bridge
+    global SYNC
+    SYNC = Syncer(store)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     if get_autostart():  # ha közben áthelyezted a mappát vagy a Pythont, frissítjük az útvonalat
@@ -1805,6 +2433,7 @@ def main():
             pass
 
     ui = UI(app, store, bridge, url)
+    SYNC.start()  # a felület után: a távoli cetlik már megjelenhetnek
     global HOTKEYS
     if sys.platform == "win32":
         HOTKEYS = HotkeyThread(bridge)
