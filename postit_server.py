@@ -62,7 +62,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 11
+VERSION = 12
 
 IS_MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)  # telepített (PyInstallerrel csomagolt) változat
@@ -744,9 +744,7 @@ class NoteItem(QGraphicsObject):
         # Átkattintható módban apró jelzés a post-it alján
         if self.win.ui.clickthrough:
             from PySide6.QtGui import QFontMetrics
-            f = QFont("Segoe UI")
-            f.setPointSizeF(6.5)
-            painter.setFont(f)
+            painter.setFont(note_font("Segoe UI", 6.5))
             painter.setPen(QColor(90, 85, 70, 150))
             box = QRectF(10, h - 15, w - 10 - CURL - 6, 12)
             hk = APP_SETTINGS.get("hotkey_clickthrough")
@@ -1118,7 +1116,7 @@ class NoteWindow(QGraphicsView):
             self.hide()
             return
         ed = self.item.editor
-        ed.setFont(QFont(self.ui.font_family, note["font_size"]))
+        ed.setFont(note_font(self.ui.font_family, note["font_size"]))
         ed.setStyleSheet(
             "QPlainTextEdit { background: transparent; color: #333; border: none;"
             " selection-background-color: %(sel)s; selection-color: #222; }"
@@ -1919,6 +1917,14 @@ class ResumeDetector:
         if locked is not None:
             self.locked = locked
         return slept or unlocked
+
+
+def note_font(family, size):
+    """Betűtípus a cetlihez. A méret Windows-pontban értendő (1 pt = 96/72 képpont), és képpontban állítjuk
+    be: a Qt macOS-en 1 pt = 1 képpontot használ, így ugyanaz a betűméret ott kisebb lenne."""
+    f = QFont(family)
+    f.setPixelSize(max(1, round(size * 96 / 72)))
+    return f
 
 
 def mac_screen_locked():

@@ -31,6 +31,9 @@ r = item.text_rect()
 print("szövegterület alja: %.0f, papír alja: %d, különbség: %.0f px (korábban %d)" % (r.bottom(), item.h, item.h - r.bottom(), ps.GRIP + 6 - 6 + 0))
 assert item.h - r.bottom() <= 8, "a szövegterület nem ér le az aljáig"
 win.grab().save(OUT)
+px = item.editor.font().pixelSize()
+print("betűméret: 12 ->", px, "képpont")
+assert px == 16, "a betűméret minden rendszeren képpontban azonos legyen (12 pt = 16 px)"
 
 # Szerkesztés közben: húzás a jobb alsó sarokból -> átméretez
 item.start_edit()
