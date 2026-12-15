@@ -13,6 +13,7 @@ on:
       - packaging/**
       - tests/**
       - .github/workflows/windows.yml
+      - LICENSE
 
 permissions:
   contents: read
@@ -87,6 +88,11 @@ jobs:
           $p = Start-Process dist\Post-it-setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/TASKS=autostart" -Wait -PassThru
           if ($p.ExitCode) { echo "::error title=Telepítés::kilépési kód $($p.ExitCode)"; exit 1 }
           if (-not (Test-Path "$app\Post-it.exe")) { echo "::error title=Telepítés::nincs meg a Post-it.exe"; exit 1 }
+          $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Post-it"
+          foreach ($f in "Post-it.lnk", "Post-it adatmappa.lnk", "Post-it a GitHubon.url", "Licenc (MIT).lnk", "Post-it eltávolítása.lnk") {
+            if (-not (Test-Path (Join-Path $menu $f))) { echo "::error title=Telepítés::hiányzik a Start menüből: $f"; exit 1 }
+          }
+          if (-not (Test-Path "$app\LICENSE.txt")) { echo "::error title=Telepítés::hiányzik a LICENSE.txt"; exit 1 }
           $auto = (Get-ItemProperty $run -Name PostIt -ErrorAction SilentlyContinue).PostIt
           if ($auto -notlike "*$app*") { echo "::error title=Telepítés::nincs automatikus indítás ($auto)"; exit 1 }
 

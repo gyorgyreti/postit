@@ -317,5 +317,30 @@ tick(); X.update(xn["id"], {"text": "gyorsabb"})
 check(sx.sync_once() is True, "helyi változás: feltölt, és jelzi a változást")
 check(sy.sync_once() is True and Y.get(xn["id"])["text"] == "gyorsabb", "a másik gép átveszi, és jelzi a változást")
 
+print("18. foglalt port: a következő szabadot veszi fel, és ott megtalálja a futó példányt")
+import socket as _socket, threading as _threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
+_probe = _socket.socket(); _probe.bind(("127.0.0.1", 0)); base = _probe.getsockname()[1]; _probe.close()
+class Foreign(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers()
+    def log_message(self, *a):
+        pass
+try:
+    foreign = HTTPServer(("127.0.0.1", base), Foreign)
+except OSError:
+    foreign = None
+if foreign is None:
+    check(True, "(a próbaport foglalt lett, kihagyva)")
+else:
+    _threading.Thread(target=foreign.serve_forever, daemon=True).start()
+    srv, got = ma.open_server(base, tries=5)
+    check(srv is not None and got != base, "idegen program a %d-es porton: a Post-it a %d-est kapta" % (base, got))
+    ma.Handler.port = got
+    _threading.Thread(target=srv.serve_forever, daemon=True).start()
+    again, got2 = ma.open_server(base, tries=5)
+    check(again is None and got2 == got, "második indítás: megtalálja a futó példányt (csak a vezérlőt nyitja meg)")
+    srv.shutdown(); srv.server_close(); foreign.shutdown(); foreign.server_close()
+
 print("\nMinden rendben: %d ellenőrzés" % ok)
 sys.exit(0)

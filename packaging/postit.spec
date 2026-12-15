@@ -27,8 +27,26 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 ico = os.path.join(ROOT, "build", "postit.ico")
+version_info = None
+if sys.platform == "win32":  # a Post-it.exe Tulajdonságok → Részletek lapja
+    from PyInstaller.utils.win32.versioninfo import (FixedFileInfo, StringFileInfo, StringStruct, StringTable,
+                                                     VarFileInfo, VarStruct, VSVersionInfo)
+    nums = (1, int(VERSION), 0, 0)
+    text = "1.%s" % VERSION
+    version_info = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=nums, prodvers=nums),
+        kids=[StringFileInfo([StringTable("040E04B0", [
+            StringStruct("CompanyName", "gyorgyreti"),
+            StringStruct("FileDescription", "Post-it – asztali cetlik"),
+            StringStruct("FileVersion", text),
+            StringStruct("InternalName", "Post-it"),
+            StringStruct("LegalCopyright", "Copyright (c) 2026 gyorgyreti – MIT-licenc"),
+            StringStruct("OriginalFilename", "Post-it.exe"),
+            StringStruct("ProductName", "Post-it"),
+            StringStruct("ProductVersion", text)])]),
+              VarFileInfo([VarStruct("Translation", [0x040E, 1200])])])
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="Post-it", console=False,
-          icon=ico if sys.platform == "win32" and os.path.exists(ico) else None)
+          icon=ico if sys.platform == "win32" and os.path.exists(ico) else None, version=version_info)
 coll = COLLECT(exe, a.binaries, a.datas, name="Post-it")
 
 if sys.platform == "darwin":

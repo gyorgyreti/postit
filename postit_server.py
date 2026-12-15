@@ -62,7 +62,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 12
+VERSION = 13
 
 IS_MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)  # telepített (PyInstallerrel csomagolt) változat
@@ -2958,30 +2958,41 @@ def http_json(url, method="GET", body=None, timeout=2.0):
         return json.loads(r.read().decode("utf-8") or "{}")
 
 
-def open_server(port, url):
-    """Szerver indítása. Ha már fut egy példány: ugyanilyen verziónál None,
-    régebbi verziót leállítja és átveszi a helyét."""
-    try:
-        return Server(("127.0.0.1", port), Handler)
-    except OSError:
-        pass
-    try:
-        if http_json(url + "api/version").get("version") == VERSION:
-            return None
-    except Exception:
-        pass  # régi verzió (nincs /api/version) vagy nem válaszol
-    try:
-        http_json(url + "api/shutdown", "POST", {})
-    except Exception:
-        pass
-    deadline = time.time() + 6
-    while time.time() < deadline:
-        time.sleep(0.3)
+PORT_TRIES = 20  # ha a kért port foglalt, a következő ennyi portot próbálja (8765, 8766, …)
+
+
+def port_url(port):
+    return "http://127.0.0.1:%d/" % port
+
+
+def open_server(port, tries=PORT_TRIES):
+    """Szerver indítása. Visszaad: (szerver vagy None, port).
+    Ha egy porton már ugyanez a verzió fut: (None, annak a portja) – csak a vezérlőt kell megnyitni.
+    Ha más verziójú Post-it fut rajta: leállítja, és átveszi a helyét.
+    Ha egy másik program foglalja: a következő portot próbálja."""
+    for p in range(port, port + tries):
         try:
-            return Server(("127.0.0.1", port), Handler)
+            return Server(("127.0.0.1", p), Handler), p
         except OSError:
-            continue
-    raise SystemExit("A %d-es port foglalt, és nem sikerült átvenni." % port)
+            pass
+        try:
+            running = http_json(port_url(p) + "api/version").get("version")
+        except Exception:
+            continue  # nem Post-it (vagy nem válaszol): másik program foglalja, megyünk tovább
+        if running == VERSION:
+            return None, p
+        try:
+            http_json(port_url(p) + "api/shutdown", "POST", {})
+        except Exception:
+            pass
+        deadline = time.time() + 6
+        while time.time() < deadline:
+            time.sleep(0.3)
+            try:
+                return Server(("127.0.0.1", p), Handler), p
+            except OSError:
+                continue
+    raise SystemExit("Nincs szabad port (%d–%d)." % (port, port + tries - 1))
 
 
 def main():
@@ -2992,11 +3003,11 @@ def main():
     args = ap.parse_args()
     if args.selftest_https:
         sys.exit(https_selftest())
-    url = "http://127.0.0.1:%d/" % args.port
-    Handler.port = args.port
     load_app_settings()
 
-    server = open_server(args.port, url)
+    server, port = open_server(args.port)
+    url = port_url(port)
+    Handler.port = port
     if server is None:  # már fut ez a verzió: csak megnyitjuk a vezérlőt
         webbrowser.open(url)
         return

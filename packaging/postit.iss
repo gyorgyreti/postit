@@ -1,22 +1,35 @@
-; Windows-telepítő (Inno Setup 6) a PyInstallerrel épített dist\Post-it mappából.
+﻿; Windows-telepítő (Inno Setup 6) a PyInstallerrel épített dist\Post-it mappából.
 ; Építés (a tároló gyökeréből, a PyInstaller után):
-;   iscc /DAppVersion=10 packaging\postit.iss      -> dist\Post-it-setup.exe
-; Rendszergazdai jog nélkül, a felhasználó saját mappájába telepít. A cetlik és a beállítások
-; az %APPDATA%\Post-it mappában vannak: eltávolításkor megmaradnak.
+;   iscc /DAppVersion=13 packaging\postit.iss      -> dist\Post-it-setup.exe
+; Alapból rendszergazdai jog nélkül, a felhasználó saját mappájába telepít (a hely választható).
+; A cetlik és a beállítások az %APPDATA%\Post-it mappában vannak: eltávolításkor megmaradnak.
 
 #ifndef AppVersion
   #define AppVersion "0"
 #endif
+#define RepoURL "https://github.com/gyorgyreti/postit"
 
 [Setup]
 AppId={{6C1E8F0A-3D2B-4E57-9A61-5F0B2C7D9E14}
 AppName=Post-it
 AppVersion=1.{#AppVersion}
 AppVerName=Post-it 1.{#AppVersion}
-AppPublisher=Post-it
+AppPublisher=gyorgyreti
+AppPublisherURL={#RepoURL}
+AppSupportURL={#RepoURL}/issues
+AppUpdatesURL={#RepoURL}/actions/workflows/windows.yml
+AppCopyright=Copyright (c) 2026 gyorgyreti · MIT-licenc
+AppComments=Asztali cetlik, Google-fiókos szinkronnal
+VersionInfoVersion=1.{#AppVersion}.0.0
+VersionInfoProductName=Post-it
+VersionInfoDescription=Post-it telepítő
+LicenseFile=..\LICENSE
 DefaultDirName={localappdata}\Programs\Post-it
+DisableDirPage=no
+UsePreviousAppDir=yes
+DefaultGroupName=Post-it
 DisableProgramGroupPage=yes
-DisableDirPage=yes
+DisableWelcomePage=no
 PrivilegesRequired=lowest
 OutputDir=..\dist
 OutputBaseFilename=Post-it-setup
@@ -40,14 +53,31 @@ Name: "desktopicon"; Description: "Parancsikon az asztalon"; GroupDescription: "
 
 [Files]
 Source: "..\dist\Post-it\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+
+[Dirs]
+; a cetlik helye: a Start menüből megnyitható, eltávolításkor megmarad
+Name: "{userappdata}\Post-it"; Flags: uninsneveruninstall
 
 [InstallDelete]
 ; régi verzió maradékai (a PyInstaller-mappa tartalma verziónként változhat)
 Type: filesandordirs; Name: "{app}\_internal"
+; a korábbi telepítők a Start menü gyökerébe tették a parancsikont: most a Post-it mappába kerül
+Type: files; Name: "{userprograms}\Post-it.lnk"
 
 [Icons]
-Name: "{userprograms}\Post-it"; Filename: "{app}\Post-it.exe"
+Name: "{group}\Post-it"; Filename: "{app}\Post-it.exe"; Comment: "Cetlik és vezérlő (ha már fut, a vezérlőt nyitja meg)"
+Name: "{group}\Post-it adatmappa"; Filename: "{userappdata}\Post-it"; Comment: "A cetlik, a beállítások és a napló helye"
+Name: "{group}\Licenc (MIT)"; Filename: "{app}\LICENSE.txt"
+Name: "{group}\Post-it eltávolítása"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\Post-it"; Filename: "{app}\Post-it.exe"; Tasks: desktopicon
+
+[INI]
+; internetes parancsikon a GitHub-oldalra (leírás, frissítések, hibabejelentés)
+Filename: "{group}\Post-it a GitHubon.url"; Section: "InternetShortcut"; Key: "URL"; String: "{#RepoURL}"
+
+[UninstallDelete]
+Type: files; Name: "{group}\Post-it a GitHubon.url"
 
 [Registry]
 ; ugyanaz a bejegyzés, amit a program „Indítás a Windowsszal” kapcsolója kezel

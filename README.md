@@ -25,9 +25,12 @@ Mindig minden ablak felett lévő post-itek Windowsra és macOS-re, böngészőb
    lent az **Artifacts** résznél: `Post-it-windows` (ehhez be kell jelentkezni a GitHubra).
 2. Csomagold ki, és indítsd el a `Post-it-setup.exe`-t. A program nincs aláírva, ezért a Windows
    (SmartScreen) elsőre figyelmeztet: **További információ → Futtatás mindenképp**.
-3. Rendszergazdai jog nem kell: a saját felhasználód mappájába települ
-   (`%LOCALAPPDATA%\Programs\Post-it`), a Start menübe kerül, és kérésre a Windowsszal indul.
-   A Google-kliens benne van, nem kell külön betölteni.
+3. Rendszergazdai jog nem kell: alapból a saját felhasználód mappájába települ
+   (`%LOCALAPPDATA%\Programs\Post-it`), de a hely megváltoztatható. A licenc (MIT) elfogadása után
+   kérésre a Windowsszal indul, és asztali parancsikont is kaphat. A Google-kliens benne van, nem
+   kell külön betölteni.
+4. A Start menü **Post-it** mappájában: *Post-it* (ha már fut, a vezérlőt nyitja meg),
+   *Post-it adatmappa*, *Post-it a GitHubon*, *Licenc (MIT)*, *Post-it eltávolítása*.
 
 Az adatok helye: `%APPDATA%\Post-it` (cetlik, beállítások, napló). **Frissítés:** az új
 telepítőt futtasd – a cetlik megmaradnak. **Eltávolítás:** Gépházban az alkalmazások között
@@ -57,6 +60,11 @@ Ha a program már fut, újabb indításkor csak a vezérlőt nyitja meg. Ha egy 
 azt leállítja, és átveszi a helyét.
 
 Kézi indítás: `python postit_server.py [--port 8765] [--no-browser]`
+
+**Port:** a vezérlő címe alapból http://127.0.0.1:8765/ (csak erről a gépről érhető el). Ha a 8765-ös
+portot egy másik program foglalja, a Post-it a következő szabadot veszi fel (8766, 8767, … legfeljebb
+8784). Újabb indításkor ugyanígy végignézi ezeket, és ha valamelyiken már fut, csak a vezérlőt nyitja
+meg. A tálcaikon menüjéből a vezérlő mindig a helyes címen nyílik meg.
 
 ## Tálcaikon
 
