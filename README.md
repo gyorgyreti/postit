@@ -161,7 +161,8 @@ bejelentkezéskor a Drive-hozzáférést is engedélyezni kell.
 1. Töltsd le a telepítőt: GitHubon a tároló **Actions** fülén a **macOS-telepítő** legutóbbi zöld
    (sikeres) futása, lent az **Artifacts** résznél (ehhez be kell jelentkezni a GitHubra):
    - `Post-it-mac-apple-silicon` – ha az Apple menü (bal felső alma) → *Erről a Macről* „Chip: Apple M…”-et ír;
-   - `Post-it-mac-intel` – ha „Processzor: … Intel …”-t.
+   - `Post-it-mac-intel` – ha „Processzor: … Intel …”-t. Ez csak kérésre készül: Actions →
+     **macOS-telepítő** → **Run workflow**, „Intel-es Macre is” bepipálva.
 2. Csomagold ki a letöltött zip-et, nyisd meg a `.dmg`-t, és húzd a **Post-it**-et az
    **Applications** (Alkalmazások) mappára.
 3. **Első indítás:** a program nincs Apple-fejlesztői tanúsítvánnyal aláírva, ezért a macOS elsőre

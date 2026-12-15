@@ -50,6 +50,7 @@ import random
 import re
 import secrets
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -61,7 +62,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 8
+VERSION = 9
 
 IS_MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)  # telepített (PyInstallerrel csomagolt) változat
@@ -140,6 +141,19 @@ def load_app_settings():
 def save_app_settings():
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(APP_SETTINGS, f, ensure_ascii=False, indent=2)
+
+
+def replace_file(src, dst):
+    """os.replace, de Windowson pár újrapróbával: ha egy másik program (víruskereső, keresőindexelő,
+    felhőszinkron) épp olvassa a célfájlt, a csere egy pillanatra „hozzáférés megtagadva” hibát ad."""
+    for attempt in range(8):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == 7:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def log_exception(exc_type, exc, tb):
@@ -281,7 +295,7 @@ class Store:
                 for path, content in ((legacy_data, []), (legacy_meta, {"machine": machine})):
                     with open(path + ".tmp", "w", encoding="utf-8") as f:
                         json.dump(content, f)
-                    os.replace(path + ".tmp", path)
+                    replace_file(path + ".tmp", path)
                 self.rev += 1
                 return
             self.account, self.data_file, self.meta_file = account, data_file, meta_file
@@ -312,7 +326,7 @@ class Store:
         tmp = self.meta_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(dict(self.meta, deleted=self.deleted), f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.meta_file)
+        replace_file(tmp, self.meta_file)
 
     def set_meta(self, **kw):
         with self.lock:
@@ -351,7 +365,7 @@ class Store:
         tmp = self.data_file + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(list(self.notes.values()), f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.data_file)
+        replace_file(tmp, self.data_file)
 
     def _changed(self, nid, notify, content=False):
         self.rev += 1
@@ -2040,7 +2054,7 @@ class Syncer(threading.Thread):
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # csak a felhasználó olvashatja
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
-        os.replace(tmp, TOKEN_FILE)
+        replace_file(tmp, TOKEN_FILE)
 
     def status(self):
         # zár nélkül: tokenfrissítés (hálózat) közben se akadjon meg a vezérlő
@@ -2195,7 +2209,7 @@ class Syncer(threading.Thread):
             hdrs["Authorization"] = "Bearer " + self._access_token()
         req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             body = e.read()
@@ -2661,7 +2675,7 @@ class Handler(BaseHTTPRequestHandler):
             tmp = CLIENT_FILE + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f)
-            os.replace(tmp, CLIENT_FILE)
+            replace_file(tmp, CLIENT_FILE)
             self._send(200, SYNC.status())
         elif path == "/api/sync/now" and SYNC:
             SYNC.dirty = True
@@ -2767,6 +2781,37 @@ class Server(ThreadingHTTPServer):
         super().server_bind()
 
 
+_SSL_CTX = None
+
+
+def ssl_context():
+    """TLS-beállítás a Google felé. A rendszer tanúsítványai mellé a certifi csomagét is betölti: a Macre
+    csomagolt (és a python.org-os) Python nem látja a macOS tanúsítványtárát, enélkül minden HTTPS-kérés
+    CERTIFICATE_VERIFY_FAILED hibával elbukik."""
+    global _SSL_CTX
+    if _SSL_CTX is None:
+        ctx = ssl.create_default_context()
+        try:
+            import certifi
+            ctx.load_verify_locations(certifi.where())
+        except (ImportError, OSError):
+            pass
+        _SSL_CTX = ctx
+    return _SSL_CTX
+
+
+def https_selftest():
+    """--selftest-https: eléri-e a program a Google-t ellenőrzött TLS-sel (a Mac-es build próbájához)."""
+    try:
+        urllib.request.urlopen("https://oauth2.googleapis.com/", timeout=15, context=ssl_context()).close()
+    except urllib.error.HTTPError:
+        pass  # a szerver válaszolt (pl. 404): a TLS rendben volt
+    except Exception as exc:
+        sys.stderr.write("HTTPS hiba: %s\n" % exc)
+        return 1
+    return 0
+
+
 def http_json(url, method="GET", body=None, timeout=2.0):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
@@ -2805,7 +2850,10 @@ def main():
     ap = argparse.ArgumentParser(description="Post-it szerver")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true", help="ne nyissa meg a vezérlőt induláskor")
+    ap.add_argument("--selftest-https", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.selftest_https:
+        sys.exit(https_selftest())
     url = "http://127.0.0.1:%d/" % args.port
     Handler.port = args.port
     load_app_settings()

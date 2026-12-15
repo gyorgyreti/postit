@@ -257,5 +257,23 @@ import glob
 names = " ".join(os.path.basename(x) for x in glob.glob(os.path.join(os.path.dirname(mc.DATA_FILE), "*")))
 check("example" not in names and "gyuri" not in names, "a fájlnevekben nincs e-mail-cím")
 
+print("15. mentés, ha egy másik program épp fogja a fájlt")
+tdir = tempfile.mkdtemp(prefix="replace_")
+src, dst = os.path.join(tdir, "a.tmp"), os.path.join(tdir, "a.json")
+open(src, "w").write("uj")
+real_replace, fails = os.replace, [2]
+def flaky(a, b):
+    if fails[0]:
+        fails[0] -= 1
+        raise PermissionError(5, "A hozzáférés megtagadva")
+    real_replace(a, b)
+ma.os.replace = flaky
+try:
+    ma.replace_file(src, dst)
+finally:
+    ma.os.replace = real_replace
+check(open(dst).read() == "uj", "átmeneti zárolás után újrapróbálva sikerül")
+check(ma.ssl_context() is ma.ssl_context(), "TLS-beállítás egyszer készül")
+
 print("\nMinden rendben: %d ellenőrzés" % ok)
 sys.exit(0)

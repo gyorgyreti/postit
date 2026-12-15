@@ -4,6 +4,11 @@ name: macOS-telepítő
 
 on:
   workflow_dispatch:
+    inputs:
+      intel:
+        description: "Intel-es Macre is"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -20,12 +25,10 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      # Alapból csak Apple Silicon (M1, M2, …). Intel-es Macre: Actions → macOS-telepítő → Run workflow,
+      # „Intel-es Macre is” bepipálva.
       matrix:
-        include:
-          - runner: macos-15        # Apple Silicon (M1, M2, …)
-            arch: apple-silicon
-          - runner: macos-15-intel  # régebbi, Intel processzoros Macek
-            arch: intel
+        include: ${{ fromJSON(inputs.intel && '[{"runner":"macos-15","arch":"apple-silicon"},{"runner":"macos-15-intel","arch":"intel"}]' || '[{"runner":"macos-15","arch":"apple-silicon"}]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +40,7 @@ jobs:
       - name: Csomagok
         run: |
           python -m pip install --upgrade pip
-          python -m pip install PySide6 pyinstaller
+          python -m pip install PySide6 pyinstaller certifi
 
       - name: Tesztek
         run: |
@@ -63,6 +66,9 @@ jobs:
 
       - name: Post-it.app
         run: pyinstaller --noconfirm --distpath dist --workpath build/pyi packaging/postit.spec
+
+      - name: HTTPS-próba (a Google tanúsítványának ellenőrzése a kész programból)
+        run: dist/Post-it.app/Contents/MacOS/Post-it --selftest-https
 
       - name: Próbaindítás
         run: |
