@@ -2086,6 +2086,9 @@ class Syncer(threading.Thread):
     # ennyi másodpercenként rákérdez, változott-e a távoli fájl: egyetlen apró kérés (gépenként óránként
     # 360), ami messze a Drive kvótája alatt van; letöltés csak akkor, ha a fájl tényleg változott
     POLL = 10
+    # változás után (itt vagy egy másik gépen) eleinte sűrűbben néz rá, aztán fokozatosan vissza 10 mp-re:
+    # ha épp egy másik gépen is dolgozol, a válaszlépések hamar átjönnek
+    BURST = (1, 1, 2, 2, 3, 5, 8)
 
     def __init__(self, store):
         super().__init__(daemon=True)
@@ -2100,6 +2103,7 @@ class Syncer(threading.Thread):
         self.need_relogin = False
         self.last_ok = None
         self.backoff = 0
+        self.burst = len(self.BURST)  # hányadik sűrített lekérésnél tart (len = nincs sűrítés)
         self.sync_lock = threading.RLock()  # szinkron és fiókváltás egyszerre nem futhat
         self.login_lock = threading.Lock()
         self.login_results = {}  # state -> e-mail vagy hibaüzenet (ha a böngésző kétszer hívja vissza)
@@ -2386,7 +2390,7 @@ class Syncer(threading.Thread):
                 self.wake.wait(wait)
                 self.wake.clear()
                 continue
-            self.next_at = time.time() + self.POLL
+            self.next_at = time.time() + self.next_interval()
             if self.token is None:
                 continue
             self.busy = True
@@ -2394,8 +2398,12 @@ class Syncer(threading.Thread):
                 with self.sync_lock:
                     if self.token is None:  # közben kijelentkeztek
                         continue
-                    self.sync_once()
+                    changed = self.sync_once()
                 self.error, self.backoff, self.last_ok = "", 0, time.time()
+                if changed:
+                    self.burst = 0
+                    with self.tlock:
+                        self.next_at = min(self.next_at, time.time() + self.next_interval())
             except AuthExpired:
                 with self.tlock:
                     self.token = None
@@ -2419,6 +2427,13 @@ class Syncer(threading.Thread):
             finally:
                 self.busy = False
 
+    def next_interval(self):
+        """A következő lekérésig hátralévő idő: változás után BURST szerint, egyébként POLL."""
+        if self.burst < len(self.BURST):
+            self.burst += 1
+            return self.BURST[self.burst - 1]
+        return self.POLL
+
     def _retry_later(self):
         self.dirty = True
         self.backoff = min(300, max(15, self.backoff * 2))
@@ -2428,7 +2443,7 @@ class Syncer(threading.Thread):
         files = self._list_files()
         if (not self.dirty and len(files) == 1 and files[0].get("version")
                 and files[0]["version"] == self.store.meta.get("version")):
-            return  # se itt, se a Drive-on nem változott semmi
+            return False  # se itt, se a Drive-on nem változott semmi
         self.dirty = False
         remote = {}
         for f in files:  # ha két gép egyszerre hozta létre, több fájl is lehet: összefésüljük
@@ -2440,7 +2455,8 @@ class Syncer(threading.Thread):
         self.store.prune_deleted(time.time() - TOMBSTONE_DAYS * 86400)
         fid = files[0]["id"] if files else None
         version = files[0].get("version") if files else None
-        if out != remote or len(files) != 1:
+        uploaded = out != remote or len(files) != 1
+        if uploaded:  # feltöltés csak akkor, ha a helyi állapot eltér a Drive-on lévőtől
             body = json.dumps({"format": 1, "notes": out, "saved_at": round(time.time(), 3),
                                "saved_on": socket.gethostname()}, ensure_ascii=False).encode("utf-8")
             res = self._upload(fid, body)
@@ -2452,6 +2468,7 @@ class Syncer(threading.Thread):
                     except HttpError:
                         pass
         self.store.set_meta(version=version)
+        return bool(to_local) or uploaded
 
 
 class HttpError(Exception):
