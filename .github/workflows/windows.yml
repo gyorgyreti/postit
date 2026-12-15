@@ -20,6 +20,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"  # a magyar ékezetes kiírás miatt (különben cp1252-vel elszáll)
     defaults:
       run:
         shell: pwsh
