@@ -116,7 +116,7 @@
       <div class="sp-title">Beállítások</div>
       <label class="sp-row" id="autostartWrap">
         <input type="checkbox" id="autostart">
-        <span><b>Indítás a Windowsszal</b><small>Bejelentkezéskor automatikusan elindul (a vezérlő ilyenkor nem nyílik meg).</small></span>
+        <span><b id="autostartLabel">Indítás a Windowsszal</b><small>Bejelentkezéskor automatikusan elindul (a vezérlő ilyenkor nem nyílik meg).</small></span>
       </label>
       <label class="sp-row">
         <input type="checkbox" id="tooltips">
@@ -135,6 +135,8 @@
       <div class="sp-sync">
         <p id="syncText">…</p>
         <div class="btns">
+          <button class="primary" id="btnClient" hidden>google_client.json betöltése…</button>
+          <input type="file" id="clientFile" accept=".json,application/json" hidden>
           <button class="primary" id="btnLogin" hidden>Bejelentkezés Google-lel</button>
           <button id="btnSyncNow" hidden>Szinkron most</button>
           <button id="btnLogout" hidden>Kijelentkezés</button>
@@ -344,6 +346,7 @@ async function loadSettings() {
     fillHotkeys(s);
     setCT(s.clickthrough);
     document.getElementById('autostartWrap').style.display = s.autostart_supported ? '' : 'none';
+    document.getElementById('autostartLabel').textContent = s.platform === 'darwin' ? 'Indítás bejelentkezéskor' : 'Indítás a Windowsszal';
   } catch (e) {}
 }
 function hkLabel(c) {
@@ -413,7 +416,7 @@ function showSync(s) {
   const line = (text, cls) => { const span = document.createElement('span'); span.textContent = text; if (cls) span.className = cls; t.append(span); t.append(document.createElement('br')); };
   if (!s.configured) {
     line('Még nincs beállítva: ' + s.config_error, 'bad');
-    line('A teendők a README „Szinkron Google-fiókkal” részében vannak.');
+    line('Töltsd be a Google Cloud Console-ból letöltött google_client.json fájlt (README: „Szinkron Google-fiókkal”).');
   } else if (!s.signed_in) {
     if (s.need_relogin) line('A Google-hozzáférés lejárt vagy visszavonták – jelentkezz be újra.', 'bad');
     line('A cetlik szövege a Google Drive-od rejtett alkalmazásmappájába kerül, így minden gépeden ugyanazok lesznek. A hely, méret és szín gépenként külön marad.');
@@ -426,8 +429,21 @@ function showSync(s) {
   }
   t.lastChild?.nodeName === 'BR' && t.lastChild.remove();
   login.hidden = !s.configured || s.signed_in;
+  document.getElementById('btnClient').hidden = s.configured;
   now.hidden = logout.hidden = !s.signed_in;
 }
+const clientFile = document.getElementById('clientFile');
+document.getElementById('btnClient').onclick = () => clientFile.click();
+clientFile.onchange = async () => {
+  const f = clientFile.files[0]; clientFile.value = '';
+  if (!f) return;
+  let data;
+  try { data = JSON.parse(await f.text()); } catch (e) { alert('Ez nem érvényes JSON-fájl.'); return; }
+  const res = await fetch(API + '/api/sync/client', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) { alert(body.error || 'Nem sikerült betölteni.'); return; }
+  showSync(body);
+};
 document.getElementById('btnLogin').onclick = async () => {
   try { const r = await api('POST', '/api/sync/login', {}); location.href = r.url; }
   catch (e) { setStatus(false, 'Nem sikerült elindítani a bejelentkezést'); }

@@ -1,0 +1,91 @@
+# macOS-telepítő: tesztek, Post-it.app (PyInstaller), próbaindítás, .dmg.
+# A kész .dmg a futás oldalán, az „Artifacts” résznél tölthető le (GitHub-bejelentkezéssel).
+name: macOS-telepítő
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - postit_server.py
+      - index.html
+      - packaging/**
+      - tests/**
+      - .github/workflows/mac.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15        # Apple Silicon (M1, M2, …)
+            arch: apple-silicon
+          - runner: macos-15-intel  # régebbi, Intel processzoros Macek
+            arch: intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Csomagok
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install PySide6 pyinstaller
+
+      - name: Tesztek
+        run: |
+          python tests/test_sync.py
+          python tests/test_note_ui.py
+
+      - name: Ikon
+        run: python packaging/make_icon.py
+
+      - name: Post-it.app
+        run: pyinstaller --noconfirm --distpath dist --workpath build/pyi packaging/postit.spec
+
+      - name: Próbaindítás
+        run: |
+          dist/Post-it.app/Contents/MacOS/Post-it --no-browser > run.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8765/api/version > /dev/null && break; sleep 1; done
+          VERSION=$(curl -sf http://127.0.0.1:8765/api/version)
+          SETTINGS=$(curl -sf http://127.0.0.1:8765/api/settings)
+          HK=$(echo "$SETTINGS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hotkey_status"])')
+          NOTES=$(curl -sf http://127.0.0.1:8765/api/notes | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["notes"]))')
+          echo "::notice title=Próbaindítás (${{ matrix.arch }})::fut: $VERSION · cetlik: $NOTES · gyorsbillentyűk: $HK"
+          sleep 3
+          screencapture -x screen.png || true
+          curl -sf -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8765/api/shutdown || true
+          sleep 3
+          cat run.log
+          LOG="$HOME/Library/Application Support/Post-it/postit.log"
+          if [ -s "$LOG" ]; then
+            cat "$LOG"
+            echo "::error title=Próbaindítás (${{ matrix.arch }})::a program hibát naplózott (lásd a lépés kimenetét)"
+            exit 1
+          fi
+
+      - name: DMG
+        run: |
+          mkdir -p dmg
+          cp -R dist/Post-it.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Post-it -srcfolder dmg -ov -format UDZO "Post-it-${{ matrix.arch }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Post-it-mac-${{ matrix.arch }}
+          path: Post-it-${{ matrix.arch }}.dmg
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kepernyokep-${{ matrix.arch }}
+          path: screen.png
+          if-no-files-found: ignore

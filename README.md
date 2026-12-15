@@ -1,6 +1,6 @@
 # Post-it
 
-Mindig minden ablak felett lévő post-itek Windowsra, böngészőből vezérelve.
+Mindig minden ablak felett lévő post-itek Windowsra és macOS-re, böngészőből vezérelve.
 
 - `postit_server.py` – az egész backend egy fájlban: Qt (PySide6) ablakok a post-iteknek
   (forgatás, árnyék, felhajtott sarok) + beépített HTTP szerver a vezérlőnek és az API-nak.
@@ -11,6 +11,8 @@ Mindig minden ablak felett lévő post-itek Windowsra, böngészőből vezérelv
 - `notes.json` – az első indításkor jön létre, ebbe mentődnek a post-itek.
 - `sync.json`, `google_token.json`, `google_client.json` – a Google-szinkronhoz (lásd lent).
   A személyes fájlok egyike sem kerül a git-tárolóba.
+- `packaging/` – a Mac-es alkalmazás (`Post-it.app`) építése PyInstallerrel; `tests/` – tesztek;
+  `.github/workflows/mac.yml` – a GitHub ezekkel építi meg a Mac-es telepítőt (lásd lent).
 
 ## Telepítés
 
@@ -143,6 +145,42 @@ A program egy saját „OAuth-klienssel” lép be a Google-be. Ezt egyszer kell
 Utána: vezérlő → **⚙ Beállítások → Bejelentkezés Google-lel**. Ha a Google figyelmeztet, hogy az
 alkalmazást nem ellenőrizte, az a saját, most létrehozott kliensed: *Speciális → Tovább*. A
 bejelentkezéskor a Drive-hozzáférést is engedélyezni kell.
+
+## Mac
+
+### Telepítés
+
+1. Töltsd le a telepítőt: GitHubon a tároló **Actions** fülén a **macOS-telepítő** legutóbbi zöld
+   (sikeres) futása, lent az **Artifacts** résznél (ehhez be kell jelentkezni a GitHubra):
+   - `Post-it-mac-apple-silicon` – ha az Apple menü (bal felső alma) → *Erről a Macről* „Chip: Apple M…”-et ír;
+   - `Post-it-mac-intel` – ha „Processzor: … Intel …”-t.
+2. Csomagold ki a letöltött zip-et, nyisd meg a `.dmg`-t, és húzd a **Post-it**-et az
+   **Applications** (Alkalmazások) mappára.
+3. **Első indítás:** a program nincs Apple-fejlesztői tanúsítvánnyal aláírva, ezért a macOS elsőre
+   nem engedi megnyitni. Kattints duplán a Post-it-re → **Kész**, majd **Rendszerbeállítások →
+   Adatvédelem és biztonság**, görgess le: „A Post-it használata le lett tiltva…” → **Megnyitás
+   mindenképp** → jelszó. Ezt csak egyszer kell.
+4. A sárga cetli ikon fent a **menüsorban** jelenik meg (Dock-ikon nincs), a vezérlő megnyílik a
+   böngészőben.
+
+**Frissítés:** az új `.dmg`-ből húzd be újra (Csere) – a cetlik és a beállítások megmaradnak.
+**Eltávolítás:** kapcsold ki az „Indítás bejelentkezéskor”-t, lépj ki (menüsor-ikon → Kilépés),
+töröld az alkalmazást és a `~/Library/Application Support/Post-it` mappát.
+
+### Szinkron Macen
+
+⚙ Beállítások → **google_client.json betöltése…** → válaszd ki ugyanazt a fájlt, amit Windowson
+használsz (pl. AirDrop-pal vagy e-mailben átküldve), majd **Bejelentkezés Google-lel**. A
+bejelentkezés a macOS kulcskarikájába kerül.
+
+### Eltérések a Windowsos változattól
+
+- Gyorsbillentyűk: **Ctrl+Cmd+N** (új cetli), **Ctrl+Cmd+H** (elrejtés), **Ctrl+Cmd+K**
+  (átkattintható mód) – a Cmd+Shift kombinációkat más programok (Finder, Chrome) használják.
+- ⚙ Beállítások → **Indítás bejelentkezéskor** (egy LaunchAgent a `~/Library/LaunchAgents`-ben).
+- A cetlik minden asztalon (Space) és teljes képernyős programok fölött is látszanak.
+- Az adatok helye: `~/Library/Application Support/Post-it`.
+- A gép feloldásakor az elrejtett cetlik nem jönnek vissza maguktól (ez egyelőre csak Windowson van).
 
 ## Automatikus indítás
 

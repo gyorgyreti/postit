@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Post-it szerver Windowsra – egyetlen Python fájl.
+Post-it szerver Windowsra és macOS-re – egyetlen Python fájl.
 
 - A post-iteket Qt (PySide6) ablakokként jeleníti meg: mindig felül,
   forgathatóan, árnyékkal, papírhatással.
 - Egy kis HTTP szervert futtat (alapból http://127.0.0.1:8765), amely
   kiszolgálja az index.html vezérlőt és egy JSON API-t.
-- A post-itek a notes.json fájlba mentődnek (a szkript mellé).
+- A post-itek a notes.json fájlba mentődnek (a szkript mellé; telepített változatnál a
+  felhasználó adatmappájába: %APPDATA%\\Post-it, ill. ~/Library/Application Support/Post-it).
 
 Függőség:  pip install PySide6        (a start.bat ezt magától elintézi)
 
@@ -30,6 +31,7 @@ API:
   POST   /api/shutdown               -> program leállítása
   GET    /api/sync                   -> Google-szinkron állapota
   POST   /api/sync/login             -> {"url": ...}: a Google bejelentkező oldala
+  POST   /api/sync/client            -> a google_client.json tartalmának betöltése
   POST   /api/sync/now               -> szinkron azonnal
   POST   /api/sync/logout            -> kijelentkezés (a cetlik a gépen maradnak)
   GET    /oauth/callback             -> ide irányít vissza a Google
@@ -59,16 +61,37 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 4
+VERSION = 5
 
+IS_MAC = sys.platform == "darwin"
+FROZEN = getattr(sys, "frozen", False)  # telepített (PyInstallerrel csomagolt) változat
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_FILE = os.path.join(HERE, "notes.json")
-HTML_FILE = os.path.join(HERE, "index.html")
-LOG_FILE = os.path.join(HERE, "postit.log")
-SETTINGS_FILE = os.path.join(HERE, "settings.json")
-SYNC_FILE = os.path.join(HERE, "sync.json")             # szinkron állapota: törlések, gépazonosító
-TOKEN_FILE = os.path.join(HERE, "google_token.json")    # bejelentkezés (Windowson DPAPI-val titkosítva)
-CLIENT_FILE = os.path.join(HERE, "google_client.json")  # a Google Cloud Console-ból letöltött OAuth-kliens
+RES_DIR = getattr(sys, "_MEIPASS", HERE)  # a programmal együtt szállított fájlok (index.html)
+
+
+def _data_dir():
+    """Forrásból futtatva a program mappája; telepített változatnál a felhasználó adatmappája
+    (az alkalmazás mappája ott nem írható, és frissítéskor lecserélődik)."""
+    if not FROZEN:
+        return HERE
+    if IS_MAC:
+        d = os.path.expanduser("~/Library/Application Support/Post-it")
+    elif sys.platform == "win32":
+        d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "Post-it")
+    else:
+        d = os.path.join(os.path.expanduser("~/.local/share"), "Post-it")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+DATA_DIR = _data_dir()
+DATA_FILE = os.path.join(DATA_DIR, "notes.json")
+HTML_FILE = os.path.join(RES_DIR, "index.html")
+LOG_FILE = os.path.join(DATA_DIR, "postit.log")
+SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
+SYNC_FILE = os.path.join(DATA_DIR, "sync.json")             # szinkron állapota: törlések, gépazonosító
+TOKEN_FILE = os.path.join(DATA_DIR, "google_token.json")    # bejelentkezés (Windowson DPAPI, Macen Keychain)
+CLIENT_FILE = os.path.join(DATA_DIR, "google_client.json")  # a Google Cloud Console-ból letöltött OAuth-kliens
 
 # Közös tartalom (szinkronizálódik) és saját megjelenés (gépenként külön; új cetlinél kiinduló érték)
 CONTENT_KEYS = ("text", "done")
@@ -79,17 +102,26 @@ TOMBSTONE_DAYS = 90  # ennyi ideig emlékszünk egy törlésre (hogy egy másik 
 CT_OPACITY = 1.0  # átkattintható módban nem halványodik (1.0 = változatlan)
 CT_RADIUS = 400
 
-APP_SETTINGS = {"clickthrough": False, "tooltips": True,
-                "hotkey_new": "win+shift+n", "hotkey_toggle": "win+shift+h",
-                "hotkey_clickthrough": "win+shift+k"}
+# Választható gyorsbillentyűk (az első az alapértelmezett).
+if IS_MAC:
+    # Cmd+Shift+N/H/K foglalt (Finder, Chrome…), ezért Ctrl+Cmd; az Option (Alt) a magyar
+    # billentyűzeten írásjelekhez kell, egyedül nem használjuk.
+    HOTKEY_CHOICES = {
+        "hotkey_new": ["ctrl+cmd+n", "ctrl+alt+cmd+n", "ctrl+shift+f9", ""],
+        "hotkey_toggle": ["ctrl+cmd+h", "ctrl+alt+cmd+h", "ctrl+shift+f10", ""],
+        "hotkey_clickthrough": ["ctrl+cmd+k", "ctrl+alt+cmd+k", "ctrl+shift+f11", ""],
+    }
+else:
+    # Ctrl+Alt kombinációk szándékosan nincsenek: magyar billentyűzeten a Ctrl+Alt = AltGr,
+    # azzal írásjeleket gépelünk.
+    HOTKEY_CHOICES = {
+        "hotkey_new": ["win+shift+n", "win+alt+n", "ctrl+shift+f9", ""],
+        "hotkey_toggle": ["win+shift+h", "win+alt+h", "ctrl+shift+f10", ""],
+        "hotkey_clickthrough": ["win+shift+k", "win+alt+k", "ctrl+shift+f11", ""],
+    }
 
-# Választható gyorsbillentyűk. Ctrl+Alt kombinációk szándékosan nincsenek: magyar billentyűzeten
-# a Ctrl+Alt = AltGr, azzal írásjeleket gépelünk.
-HOTKEY_CHOICES = {
-    "hotkey_new": ["win+shift+n", "win+alt+n", "ctrl+shift+f9", ""],
-    "hotkey_toggle": ["win+shift+h", "win+alt+h", "ctrl+shift+f10", ""],
-    "hotkey_clickthrough": ["win+shift+k", "win+alt+k", "ctrl+shift+f11", ""],
-}
+APP_SETTINGS = {"clickthrough": False, "tooltips": True}
+APP_SETTINGS.update({key: choices[0] for key, choices in HOTKEY_CHOICES.items()})
 
 
 def load_app_settings():
@@ -421,6 +453,7 @@ class Bridge(QObject):
     quit = Signal()
     settings = Signal()
     hotkey = Signal(str)   # "new" / "toggle" / "unhide" / "clickthrough"
+    hotkeys_reload = Signal()  # macOS: a gyorsbillentyűk újraregisztrálása a fő szálon
 
 
 class HoleItem(QGraphicsItem):
@@ -959,7 +992,11 @@ class NoteWindow(QGraphicsView):
         flags = Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint
         if ui.clickthrough:
             flags |= Qt.WindowTransparentForInput
+        if IS_MAC:
+            flags |= Qt.NoDropShadowWindowHint  # saját árnyékot rajzolunk
         self.setWindowFlags(flags)
+        if IS_MAC:  # a Qt.Tool ablak Macen eltűnne, amikor másik program aktív
+            self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         # Súgó (tooltip) akkor is, ha a cetli ablaka nem aktív
@@ -986,6 +1023,11 @@ class NoteWindow(QGraphicsView):
         self.rot_timer = QTimer(self, singleShot=True, interval=400)
         self.rot_timer.timeout.connect(lambda: self._commit(["rotation", "x", "y"]))
         self.item.editor.textChanged.connect(self._text_changed)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if IS_MAC:  # minden megjelenítéskor: a Qt az ablakjelzők módosításakor új natív ablakot készít
+            mac_float_window(self)
 
     # --- állapot alkalmazása ---
     def apply(self, note):
@@ -1211,7 +1253,7 @@ class UI:
         self.ct_timer.timeout.connect(self._track_cursor)
         from PySide6.QtGui import QFontDatabase
         families = set(QFontDatabase.families())
-        self.font_family = next((f for f in ("Segoe Print", "Comic Sans MS", "Segoe UI") if f in families), "Sans Serif")
+        self.font_family = next((f for f in ("Segoe Print", "Noteworthy", "Chalkboard SE", "Comic Sans MS", "Segoe UI") if f in families), "Sans Serif")
         bridge.sync.connect(self.sync)
         bridge.reset.connect(self.reset)
         bridge.arrange.connect(self.arrange)
@@ -1310,12 +1352,14 @@ class UI:
 
     # --- tálcaikon (az óra mellett): jelzi, hogy fut, és innen minden elérhető ---
     @staticmethod
-    def _tray_pixmap(hidden=False):
-        """Sárga cetli; ha a cetlik el vannak rejtve, szürke és áthúzott."""
-        pm = QPixmap(64, 64)
+    def _tray_pixmap(hidden=False, size=64):
+        """Sárga cetli; ha a cetlik el vannak rejtve, szürke és áthúzott. (64-es rácson rajzolva.)"""
+        pm = QPixmap(size, size)
         pm.fill(Qt.transparent)
         p = QPainter(pm)
         p.setRenderHint(QPainter.Antialiasing)
+        k = size / 64.0
+        p.scale(k, k)
         p.translate(32, 32)
         p.rotate(-6)
         path = QPainterPath()
@@ -1336,6 +1380,7 @@ class UI:
             p.drawLine(-14, y, 6 if y == 10 else 14, y)
         if hidden:  # áthúzás, világos szegéllyel, hogy sötét tálcán is látsszon
             p.resetTransform()
+            p.scale(k, k)
             for color, width in ((QColor(255, 255, 255, 220), 11), (QColor("#505050"), 6)):
                 p.setPen(QPen(color, width, Qt.SolidLine, Qt.RoundCap))
                 p.drawLine(8, 56, 56, 8)
@@ -1364,9 +1409,9 @@ class UI:
                             ("board", "Parafatábla"), ("straighten", "Kiegyenesítés")):
             sub.addAction(label, lambda md=mode: self.arrange(md))
         m.addSeparator()
-        self.act_autostart = m.addAction("Indítás a Windowsszal")
+        self.act_autostart = m.addAction("Indítás bejelentkezéskor" if IS_MAC else "Indítás a Windowsszal")
         self.act_autostart.setCheckable(True)
-        self.act_autostart.setVisible(winreg is not None)
+        self.act_autostart.setVisible(autostart_supported())
         self.act_autostart.toggled.connect(self._toggle_autostart)
         m.aboutToShow.connect(self._refresh_tray_menu)
         m.addSeparator()
@@ -1567,7 +1612,7 @@ class UI:
 
 
 # ---------------------------------------------------------------------------
-# Indítás a Windowsszal (HKCU\...\Run – nem kell hozzá rendszergazdai jog)
+# Automatikus indítás: Windowson HKCU\...\Run, macOS-en LaunchAgent (rendszergazdai jog egyikhez sem kell)
 # ---------------------------------------------------------------------------
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "PostIt"
@@ -1578,8 +1623,24 @@ except ImportError:  # nem Windows
     winreg = None
 
 
+LAUNCH_AGENT = os.path.expanduser("~/Library/LaunchAgents/hu.postit.app.plist")
+
+
+def autostart_supported():
+    return winreg is not None or IS_MAC
+
+
+def mac_app_path():
+    """A telepített Post-it.app útvonala (forrásból futtatva None)."""
+    exe = sys.executable
+    i = exe.find(".app/Contents/MacOS/")
+    return exe[:i + 4] if FROZEN and i > 0 else None
+
+
 def autostart_command():
     exe = sys.executable
+    if FROZEN:
+        return '"%s" --no-browser' % exe
     if os.path.basename(exe).lower() == "python.exe":
         w = os.path.join(os.path.dirname(exe), "pythonw.exe")
         if os.path.exists(w):
@@ -1588,6 +1649,8 @@ def autostart_command():
 
 
 def get_autostart():
+    if IS_MAC:
+        return os.path.exists(LAUNCH_AGENT)
     if winreg is None:
         return False
     try:
@@ -1599,8 +1662,22 @@ def get_autostart():
 
 
 def set_autostart(enabled):
+    if IS_MAC:
+        if not enabled:
+            if os.path.exists(LAUNCH_AGENT):
+                os.remove(LAUNCH_AGENT)
+            return
+        import plistlib
+        app = mac_app_path()
+        args = (["/usr/bin/open", "-g", "-a", app, "--args", "--no-browser"] if app
+                else [sys.executable, os.path.abspath(__file__), "--no-browser"])
+        os.makedirs(os.path.dirname(LAUNCH_AGENT), exist_ok=True)
+        with open(LAUNCH_AGENT, "wb") as f:
+            plistlib.dump({"Label": "hu.postit.app", "ProgramArguments": args, "RunAtLoad": True,
+                           "ProcessType": "Interactive"}, f)
+        return
     if winreg is None:
-        raise OSError("csak Windowson támogatott")
+        raise OSError("ezen a rendszeren nem támogatott")
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if enabled:
             winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, autostart_command())
@@ -1612,7 +1689,7 @@ def set_autostart(enabled):
 
 
 def settings():
-    return {"autostart": get_autostart(), "autostart_supported": winreg is not None,
+    return {"autostart": get_autostart(), "autostart_supported": autostart_supported(), "platform": sys.platform,
             "clickthrough": APP_SETTINGS["clickthrough"], "tooltips": APP_SETTINGS["tooltips"],
             "hotkey_new": APP_SETTINGS["hotkey_new"], "hotkey_toggle": APP_SETTINGS["hotkey_toggle"],
             "hotkey_clickthrough": APP_SETTINGS["hotkey_clickthrough"],
@@ -1845,13 +1922,21 @@ class Syncer(threading.Thread):
     @staticmethod
     def client():
         """(client_id, client_secret) vagy (None, hibaüzenet)."""
+        path = next((p for p in (CLIENT_FILE, os.path.join(RES_DIR, "google_client.json")) if os.path.exists(p)),
+                    None)
+        if path is None:
+            return None, "Még nincs betöltve a google_client.json."
         try:
-            with open(CLIENT_FILE, encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 data = json.load(f)
         except OSError:
-            return None, "Hiányzik a google_client.json a program mappájából."
+            return None, "A google_client.json nem olvasható."
         except ValueError:
             return None, "A google_client.json nem érvényes JSON."
+        return Syncer.check_client(data)
+
+    @staticmethod
+    def check_client(data):
         c = data.get("installed") if isinstance(data, dict) else None
         if not isinstance(c, dict):
             return None, "A google_client.json nem asztali alkalmazás (Desktop app) típusú OAuth-kliens."
@@ -1866,6 +1951,8 @@ class Syncer(threading.Thread):
                 data = json.load(f)
             if "dpapi" in data:
                 data = json.loads(_dpapi(base64.b64decode(data["dpapi"]), False).decode("utf-8"))
+            elif data.get("keychain"):
+                data = json.loads((keychain_load() or b"{}").decode("utf-8"))
             return data if data.get("refresh_token") else None
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
@@ -1876,11 +1963,20 @@ class Syncer(threading.Thread):
                 os.remove(TOKEN_FILE)
             except OSError:
                 pass
+            if IS_MAC:
+                keychain_delete()
             return
         raw = json.dumps(self.token).encode("utf-8")
-        data = {"dpapi": base64.b64encode(_dpapi(raw, True)).decode()} if sys.platform == "win32" else self.token
+        if sys.platform == "win32":
+            data = {"dpapi": base64.b64encode(_dpapi(raw, True)).decode()}
+        elif IS_MAC:
+            keychain_save(raw)
+            data = {"keychain": True}
+        else:
+            data = self.token
         tmp = TOKEN_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # csak a felhasználó olvashatja
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
         os.replace(tmp, TOKEN_FILE)
 
@@ -2140,7 +2236,188 @@ class HttpError(Exception):
 SYNC = None  # Syncer
 
 
-HOTKEYS = None  # HotkeyThread, ha Windowson fut
+# ---------------------------------------------------------------------------
+# macOS
+# ---------------------------------------------------------------------------
+_MAC_MODS = {"cmd": 0x100, "shift": 0x200, "alt": 0x800, "ctrl": 0x1000}
+_MAC_KEYS = dict(zip("asdfhgzxcvbqweryt", (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17)))
+_MAC_KEYS.update({"o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46})
+_MAC_KEYS.update({"f1": 0x7A, "f2": 0x78, "f3": 0x63, "f4": 0x76, "f5": 0x60, "f6": 0x61, "f7": 0x62,
+                  "f8": 0x64, "f9": 0x65, "f10": 0x6D, "f11": 0x67, "f12": 0x6F})
+
+
+def parse_mac_hotkey(combo):
+    """'ctrl+cmd+n' -> (Carbon módosítók, billentyűkód) vagy None. (A kód a billentyű helye, nem a betű.)"""
+    if not combo:
+        return None
+    mods, key = 0, None
+    for part in combo.lower().split("+"):
+        if part in _MAC_MODS:
+            mods |= _MAC_MODS[part]
+        elif part in _MAC_KEYS:
+            key = _MAC_KEYS[part]
+        else:
+            return None
+    return (mods, key) if key is not None and mods else None
+
+
+class MacHotkeys:
+    """macOS globális gyorsbillentyűk: Carbon RegisterEventHotKey (nem kell hozzá kisegítő engedély).
+    A fő szálon működik: a Qt eseményhurka kézbesíti az eseményeket."""
+    SIGNATURE = 0x50535449  # 'PSTI'
+
+    def __init__(self, bridge):
+        import ctypes
+        from ctypes import POINTER, c_int32, c_uint32, c_ulong, c_void_p
+        self.ct = ctypes
+        self.bridge = bridge
+        self.status = {}
+        self.refs = {}
+        self.registered = threading.Event()
+        c = self.carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
+
+        class EventTypeSpec(ctypes.Structure):
+            _fields_ = [("eventClass", c_uint32), ("eventKind", c_uint32)]
+
+        class HotKeyID(ctypes.Structure):
+            _fields_ = [("signature", c_uint32), ("id", c_uint32)]
+
+        self.HotKeyID = HotKeyID
+        handler_t = ctypes.CFUNCTYPE(c_int32, c_void_p, c_void_p, c_void_p)
+        self._cb = handler_t(self._on_event)  # referencia kell, különben a szemétgyűjtő eldobja
+        c.GetApplicationEventTarget.restype = c_void_p
+        c.GetApplicationEventTarget.argtypes = []
+        c.InstallEventHandler.restype = c_int32
+        c.InstallEventHandler.argtypes = [c_void_p, handler_t, c_ulong, POINTER(EventTypeSpec), c_void_p,
+                                          POINTER(c_void_p)]
+        c.RegisterEventHotKey.restype = c_int32
+        c.RegisterEventHotKey.argtypes = [c_uint32, c_uint32, HotKeyID, c_void_p, c_uint32, POINTER(c_void_p)]
+        c.UnregisterEventHotKey.restype = c_int32
+        c.UnregisterEventHotKey.argtypes = [c_void_p]
+        c.GetEventParameter.restype = c_int32
+        c.GetEventParameter.argtypes = [c_void_p, c_uint32, c_uint32, c_void_p, c_ulong, c_void_p,
+                                        POINTER(HotKeyID)]
+        self.target = c.GetApplicationEventTarget()
+        spec = EventTypeSpec(0x6B657962, 5)  # kEventClassKeyboard, kEventHotKeyPressed
+        self.handler_ref = c_void_p()
+        err = c.InstallEventHandler(self.target, self._cb, 1, ctypes.byref(spec), None,
+                                    ctypes.byref(self.handler_ref))
+        if err:
+            raise OSError("InstallEventHandler hiba: %d" % err)
+        bridge.hotkeys_reload.connect(self._register)
+
+    def _on_event(self, call_ref, event, user_data):
+        try:
+            hk = self.HotKeyID()
+            # kEventParamDirectObject ('----'), typeEventHotKeyID ('hkid')
+            err = self.carbon.GetEventParameter(event, 0x2D2D2D2D, 0x686B6964, None,
+                                                self.ct.sizeof(hk), None, self.ct.byref(hk))
+            if not err and hk.signature == self.SIGNATURE and hk.id in HotkeyThread.IDS:
+                self.bridge.hotkey.emit(HotkeyThread.IDS[hk.id][1])
+        except Exception:
+            log_exception(*sys.exc_info())
+        return 0
+
+    def _register(self):
+        for ref in self.refs.values():
+            self.carbon.UnregisterEventHotKey(ref)
+        self.refs = {}
+        status = {}
+        for hid, (key, name) in HotkeyThread.IDS.items():
+            parsed = parse_mac_hotkey(APP_SETTINGS.get(key, ""))
+            if not parsed:
+                status[name] = "ki"
+                continue
+            ref = self.ct.c_void_p()
+            err = self.carbon.RegisterEventHotKey(parsed[1], parsed[0], self.HotKeyID(self.SIGNATURE, hid),
+                                                  self.target, 0, self.ct.byref(ref))
+            if err:
+                status[name] = "foglalt"
+            else:
+                self.refs[hid] = ref
+                status[name] = "ok"
+        self.status = status
+        self.registered.set()
+
+    def start(self):
+        self._register()
+
+    def reload(self):
+        self.registered.clear()
+        self.bridge.hotkeys_reload.emit()  # más szálról hívva a fő szálon fut le
+        self.registered.wait(1.0)
+
+    def stop(self):
+        for ref in self.refs.values():
+            self.carbon.UnregisterEventHotKey(ref)
+        self.refs = {}
+
+
+_OBJC = {}
+
+
+def mac_float_window(widget):
+    """macOS: a cetli minden asztalon (Space) és teljes képernyős alkalmazások fölött is látsszon,
+    és ne tűnjön el, amikor másik program aktív."""
+    import ctypes
+    if QGuiApplication.platformName() != "cocoa":  # pl. képernyő nélküli teszt: nincs natív NSWindow
+        return
+    try:
+        if "lib" not in _OBJC:
+            lib = ctypes.cdll.LoadLibrary("/usr/lib/libobjc.A.dylib")
+            lib.sel_registerName.restype = ctypes.c_void_p
+            lib.sel_registerName.argtypes = [ctypes.c_char_p]
+            _OBJC["lib"] = lib
+        lib = _OBJC["lib"]
+
+        def send(obj, sel, restype, argtypes, *args):
+            fn = ctypes.cast(lib.objc_msgSend, ctypes.CFUNCTYPE(restype, ctypes.c_void_p, ctypes.c_void_p, *argtypes))
+            return fn(obj, lib.sel_registerName(sel), *args)
+
+        window = send(int(widget.winId()), b"window", ctypes.c_void_p, ())
+        if not window:
+            return
+        # NSWindowCollectionBehavior: CanJoinAllSpaces | Stationary | FullScreenAuxiliary
+        send(window, b"setCollectionBehavior:", None, (ctypes.c_ulong,), (1 << 0) | (1 << 4) | (1 << 8))
+        send(window, b"setHidesOnDeactivate:", None, (ctypes.c_bool,), False)
+    except Exception:
+        if not _OBJC.get("logged"):
+            _OBJC["logged"] = True
+            log_exception(*sys.exc_info())
+
+
+def keychain_save(raw):
+    """macOS Keychain: a jelszó a standard bemeneten megy (nem látszik a folyamatlistában)."""
+    import subprocess
+    cmd = "add-generic-password -U -s Post-it -a google -X %s\n" % raw.hex()
+    try:
+        subprocess.run(["/usr/bin/security", "-i"], input=cmd.encode(), capture_output=True, timeout=15)
+    except subprocess.SubprocessError as exc:
+        raise OSError("a kulcskarika nem válaszolt: %s" % exc)
+    if keychain_load() != raw:
+        raise OSError("nem sikerült a kulcskarikába menteni")
+
+
+def keychain_load():
+    import subprocess
+    try:
+        r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "Post-it", "-a", "google", "-w"],
+                           capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def keychain_delete():
+    import subprocess
+    try:
+        subprocess.run(["/usr/bin/security", "delete-generic-password", "-s", "Post-it", "-a", "google"],
+                       capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+HOTKEYS = None  # HotkeyThread (Windows) vagy MacHotkeys
 HIDE_STATE = {"on": False}  # gyorsbillentyűvel ideiglenesen elrejtve (nem mentődik)
 
 
@@ -2272,6 +2549,15 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return self._send(400, {"error": str(exc)})
             self._send(200, {"url": url})
+        elif path == "/api/sync/client" and SYNC:
+            creds, err = Syncer.check_client(data)  # a vezérlőben kiválasztott google_client.json
+            if creds is None:
+                return self._send(400, {"error": err})
+            tmp = CLIENT_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, CLIENT_FILE)
+            self._send(200, SYNC.status())
         elif path == "/api/sync/now" and SYNC:
             SYNC.dirty = True
             SYNC.kick()
@@ -2439,6 +2725,13 @@ def main():
         HOTKEYS = HotkeyThread(bridge)
         HOTKEYS.start()
         HOTKEYS.registered.wait(1.0)
+    elif IS_MAC:
+        try:
+            HOTKEYS = MacHotkeys(bridge)
+            HOTKEYS.start()
+        except Exception:
+            HOTKEYS = None
+            log_exception(*sys.exc_info())
     if not store.ids():
         store.create({"text": "Szia! Én egy post-it vagyok.\n\nFejléc: húzás, görgetés = forgatás,\n"
                               "jobb klikk = beállítások.\nJobb alsó sarok: átméretezés."})

@@ -6,12 +6,14 @@
 
 1. ~~Szinkron Google-fiókkal~~ – kész (README: „Szinkron Google-fiókkal”). Adatmodell:
    *közös tartalom* (szöveg, kész, `updated`, `by`) és *saját megjelenés* (gépenként; új cetlinél
-   az eredeti gépé a kiinduló érték). Telepítőcsomagnál a `google_client.json` beépíthető
-   (asztali kliens titka a Google szerint nem titok), így nem kell gépenként bemásolni.
-2. **Mac-verzió** – Qt miatt a kód nagy része fut; külön kell: gyorsbillentyűk (Cmd), indítás
-   bejelentkezéskor (LaunchAgent), menüsor-ikon, mindig felül teljes képernyős appok felett is.
-3. **Telepítőcsomagok** – PyInstaller + Windows-telepítő, Macen .dmg; GitHub Actions készítené
-   mindkettőt. Aláírás nélkül a Windows SmartScreen / a Mac Gatekeeper figyelmeztet.
+   az eredeti gépé a kiinduló érték). A `google_client.json` szándékosan nem kerül a (nyilvános)
+   tárolóba és a telepítőbe sem: gépenként egyszer be kell tölteni (a vezérlőben van rá gomb).
+2. ~~Mac-verzió + Mac-es telepítő~~ – kész (README: „Mac”); a GitHub Actions építi a `.dmg`-t.
+   Hátravan: Apple-aláírás és hitelesítés (Developer ID, évi 99 $) – enélkül első indításkor
+   „Megnyitás mindenképp” kell; feloldáskor/felébredéskor az elrejtett cetlik visszahozása Macen is.
+3. **Windows-telepítő** – ugyanebből a PyInstaller-leírásból (`packaging/postit.spec`) egy
+   Post-it.exe + telepítő (pl. Inno Setup), szintén GitHub Actionsszel. Aláírás nélkül a
+   SmartScreen figyelmeztet.
 
 ## Kisebb fejlesztések
 
