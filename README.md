@@ -13,10 +13,32 @@ Mindig minden ablak felett lévő post-itek Windowsra és macOS-re, böngészőb
 - `notes-<azonosító>.json`, `sync-<azonosító>.json` – Google-fiókonként külön cetlik (a fájlnévben
   nincs e-mail-cím, csak annak kivonata).
   A személyes fájlok egyike sem kerül a git-tárolóba.
-- `packaging/` – a Mac-es alkalmazás (`Post-it.app`) építése PyInstallerrel; `tests/` – tesztek;
-  `.github/workflows/mac.yml` – a GitHub ezekkel építi meg a Mac-es telepítőt (lásd lent).
+- `packaging/` – a Mac-es (`Post-it.app`) és a Windowsos (`Post-it.exe` + Inno Setup-telepítő)
+  változat építése PyInstallerrel; `tests/` – tesztek; `.github/workflows/mac.yml` és
+  `windows.yml` – a GitHub ezekkel építi meg a telepítőket (lásd lent).
 
 ## Telepítés
+
+### Telepítővel (ajánlott)
+
+1. GitHubon a tároló **Actions** fülén a **Windows-telepítő** legutóbbi zöld (sikeres) futása,
+   lent az **Artifacts** résznél: `Post-it-windows` (ehhez be kell jelentkezni a GitHubra).
+2. Csomagold ki, és indítsd el a `Post-it-setup.exe`-t. A program nincs aláírva, ezért a Windows
+   (SmartScreen) elsőre figyelmeztet: **További információ → Futtatás mindenképp**.
+3. Rendszergazdai jog nem kell: a saját felhasználód mappájába települ
+   (`%LOCALAPPDATA%\Programs\Post-it`), a Start menübe kerül, és kérésre a Windowsszal indul.
+   A Google-kliens benne van, nem kell külön betölteni.
+
+Az adatok helye: `%APPDATA%\Post-it` (cetlik, beállítások, napló). **Frissítés:** az új
+telepítőt futtasd – a cetlik megmaradnak. **Eltávolítás:** Gépházban az alkalmazások között
+(Post-it → Eltávolítás); a cetlik mappája megmarad, azt kézzel törölheted.
+
+Ha eddig forrásból (`start.bat`) futtattad: a telepített változat a saját adatmappáját használja.
+A Google-fiókba belépve a cetlik szövege megjön; a helyük, színük és méretük átviteléhez másold át
+a régi mappából a `notes*.json`, `sync*.json` és `settings.json` fájlokat a `%APPDATA%\Post-it`
+mappába (előtte állítsd le mindkét változatot). A Google-bejelentkezést újra el kell végezni.
+
+### Forrásból
 
 1. Kell hozzá **Python 3.9 vagy újabb**: https://www.python.org/downloads/
    (a telepítőben pipáld be: *Add python.exe to PATH*).
@@ -194,7 +216,6 @@ a telepítőből, más cetlijeihez és Drive-jához akkor sem fér hozzá.)
 - ⚙ Beállítások → **Indítás bejelentkezéskor** (egy LaunchAgent a `~/Library/LaunchAgents`-ben).
 - A cetlik minden asztalon (Space) és teljes képernyős programok fölött is látszanak.
 - Az adatok helye: `~/Library/Application Support/Post-it`.
-- A gép feloldásakor az elrejtett cetlik nem jönnek vissza maguktól (ez egyelőre csak Windowson van).
 
 ## Automatikus indítás
 

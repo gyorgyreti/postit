@@ -62,7 +62,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = 9
+VERSION = 10
 
 IS_MAC = sys.platform == "darwin"
 FROZEN = getattr(sys, "frozen", False)  # telepített (PyInstallerrel csomagolt) változat
@@ -1325,11 +1325,13 @@ class UI:
         bridge.hotkey.connect(self.on_hotkey)
         self.hide_all = False
         self.session_watcher = None
-        if sys.platform == "win32":
-            try:  # gép feloldásakor / felébredéskor visszajönnek az elrejtett cetlik
+        try:  # gép feloldásakor / felébredéskor visszajönnek az elrejtett cetlik
+            if sys.platform == "win32":
                 self.session_watcher = SessionWatcher(self._on_resume)
-            except Exception:
-                log_exception(*sys.exc_info())
+            elif IS_MAC:
+                self.session_watcher = MacSessionWatcher(self._on_resume)
+        except Exception:
+            log_exception(*sys.exc_info())
         for nid in store.ids():
             self.sync(nid)
         self._make_tray()
@@ -1881,6 +1883,83 @@ class SessionWatcher(QAbstractNativeEventFilter):
         except Exception:
             log_exception(*sys.exc_info())
         return False, 0
+
+
+class ResumeDetector:
+    """Feloldás / felébredés felismerése időnkénti mintákból (a Mac-es figyelő logikája, platformfüggetlen).
+    Alvás: a falióra többet lépett, mint a monoton óra (macOS-en a monoton óra alvás közben áll).
+    Feloldás: a képernyő az előző mintán zárolva volt, most nincs."""
+    SLEEP_GAP = 20.0  # ennyi másodpercnyi eltérés felett aludt a gép
+
+    def __init__(self, wall, mono, locked=False):
+        self.wall, self.mono, self.locked = wall, mono, bool(locked)
+
+    def step(self, wall, mono, locked):
+        slept = (wall - self.wall) - (mono - self.mono) > self.SLEEP_GAP
+        unlocked = self.locked and locked is False
+        self.wall, self.mono = wall, mono
+        if locked is not None:
+            self.locked = locked
+        return slept or unlocked
+
+
+def mac_screen_locked():
+    """macOS: zárolva van-e a képernyő (CGSessionCopyCurrentDictionary → CGSSessionScreenIsLocked).
+    None, ha nem állapítható meg."""
+    import ctypes
+    if "cg" not in _MACCF:
+        cf = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cg = ctypes.cdll.LoadLibrary("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGSessionCopyCurrentDictionary.restype = ctypes.c_void_p
+        cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+        cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+        cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFGetTypeID.argtypes = [ctypes.c_void_p]
+        cf.CFBooleanGetTypeID.restype = ctypes.c_ulong
+        cf.CFBooleanGetValue.restype = ctypes.c_bool
+        cf.CFBooleanGetValue.argtypes = [ctypes.c_void_p]
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        _MACCF.update(cf=cf, cg=cg, key=cf.CFStringCreateWithCString(None, b"CGSSessionScreenIsLocked", 0x08000100))
+    cf, cg = _MACCF["cf"], _MACCF["cg"]
+    d = cg.CGSessionCopyCurrentDictionary()
+    if not d:
+        return None  # nincs grafikus munkamenet (pl. SSH)
+    try:
+        v = cf.CFDictionaryGetValue(d, _MACCF["key"])
+        if not v:
+            return False  # a kulcs csak zárolt képernyőnél van jelen
+        return bool(cf.CFBooleanGetValue(v)) if cf.CFGetTypeID(v) == cf.CFBooleanGetTypeID() else True
+    finally:
+        cf.CFRelease(d)
+
+
+_MACCF = {}
+
+
+class MacSessionWatcher(QObject):
+    """macOS: 3 másodpercenként megnézi, aludt-e a gép, illetve feloldották-e a képernyőt."""
+    def __init__(self, callback):
+        super().__init__()
+        self.callback = callback
+        self.detector = ResumeDetector(time.time(), time.monotonic(), self._locked())
+        self.timer = QTimer(self, interval=3000)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start()
+
+    def _locked(self):
+        try:
+            return mac_screen_locked()
+        except Exception:
+            if not _MACCF.get("logged"):
+                _MACCF["logged"] = True
+                log_exception(*sys.exc_info())
+            return None
+
+    def _tick(self):
+        if self.detector.step(time.time(), time.monotonic(), self._locked()):
+            self.callback()
 
 
 # ---------------------------------------------------------------------------

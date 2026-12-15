@@ -1,0 +1,123 @@
+# Windows-telepítő: tesztek, Post-it.exe (PyInstaller), próba, Post-it-setup.exe (Inno Setup),
+# majd próbatelepítés és -eltávolítás. A kész telepítő a futás oldalán, az „Artifacts” résznél
+# tölthető le (GitHub-bejelentkezéssel).
+name: Windows-telepítő
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - postit_server.py
+      - index.html
+      - packaging/**
+      - tests/**
+      - .github/workflows/windows.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Csomagok
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install PySide6 pyinstaller certifi pillow
+
+      - name: Tesztek
+        run: |
+          python tests/test_sync.py
+          python tests/test_note_ui.py
+
+      - name: Google-kliens (a GOOGLE_CLIENT_JSON titkos beállításból)
+        env:
+          GOOGLE_CLIENT_JSON: ${{ secrets.GOOGLE_CLIENT_JSON }}
+        run: |
+          if (-not $env:GOOGLE_CLIENT_JSON) {
+            echo "::warning title=Google-kliens::nincs GOOGLE_CLIENT_JSON titkos beállítás – a programban kézzel kell betölteni a google_client.json-t"
+            exit 0
+          }
+          $dir = Join-Path $env:RUNNER_TEMP "client"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $path = Join-Path $dir "google_client.json"
+          [IO.File]::WriteAllText($path, $env:GOOGLE_CLIENT_JSON, (New-Object Text.UTF8Encoding $false))
+          python packaging/check_client.py $path
+          if ($LASTEXITCODE) { exit 1 }
+          "POSTIT_CLIENT_JSON=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Ikon
+        run: python packaging/make_icon.py
+
+      - name: Post-it.exe
+        run: pyinstaller --noconfirm --distpath dist --workpath build/pyi packaging/postit.spec
+
+      - name: HTTPS-próba (a Google tanúsítványának ellenőrzése a kész programból)
+        run: |
+          $p = Start-Process dist\Post-it\Post-it.exe -ArgumentList "--selftest-https" -Wait -PassThru
+          if ($p.ExitCode) { echo "::error title=HTTPS-próba::a program nem érte el a Google-t"; exit 1 }
+
+      - name: Telepítő (Inno Setup)
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress | Out-Null
+          }
+          $version = (Select-String -Path postit_server.py -Pattern '^VERSION = (\d+)').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$version" packaging\postit.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item dist\Post-it-setup.exe | Select-Object Name, Length
+
+      - name: Próbatelepítés, indítás, eltávolítás
+        run: |
+          $app = Join-Path $env:LOCALAPPDATA "Programs\Post-it"
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          $p = Start-Process dist\Post-it-setup.exe -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/TASKS=autostart" -Wait -PassThru
+          if ($p.ExitCode) { echo "::error title=Telepítés::kilépési kód $($p.ExitCode)"; exit 1 }
+          if (-not (Test-Path "$app\Post-it.exe")) { echo "::error title=Telepítés::nincs meg a Post-it.exe"; exit 1 }
+          $auto = (Get-ItemProperty $run -Name PostIt -ErrorAction SilentlyContinue).PostIt
+          if ($auto -notlike "*$app*") { echo "::error title=Telepítés::nincs automatikus indítás ($auto)"; exit 1 }
+
+          Start-Process "$app\Post-it.exe" -ArgumentList "--no-browser"
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            try { $v = Invoke-RestMethod http://127.0.0.1:8765/api/version -TimeoutSec 2; $ok = $true; break } catch { Start-Sleep 1 }
+          }
+          if (-not $ok) { echo "::error title=Próbaindítás::a program nem indult el"; exit 1 }
+          $s = Invoke-RestMethod http://127.0.0.1:8765/api/settings
+          $n = (Invoke-RestMethod http://127.0.0.1:8765/api/notes).notes.Count
+          $g = if ((Invoke-RestMethod http://127.0.0.1:8765/api/sync).configured) { "beépítve" } else { "nincs beépítve" }
+          echo "::notice title=Próbaindítás (Windows)::fut: verzió $($v.version) · cetlik: $n · gyorsbillentyűk: $($s.hotkey_status | ConvertTo-Json -Compress) · automatikus indítás: $($s.autostart) · Google-kliens: $g"
+          if ($env:POSTIT_CLIENT_JSON -and $g -ne "beépítve") { echo "::error title=Google-kliens::a google_client.json nem került be a programba"; exit 1 }
+          Start-Sleep 3
+          try { Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/shutdown -ContentType application/json -Body "{}" | Out-Null } catch {}
+          Start-Sleep 3
+
+          $log = Join-Path $env:APPDATA "Post-it\postit.log"
+          if ((Test-Path $log) -and (Get-Item $log).Length) {
+            Get-Content $log
+            echo "::error title=Próbaindítás::a program hibát naplózott (lásd a lépés kimenetét)"
+            exit 1
+          }
+
+          Start-Process "$app\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait
+          for ($i = 0; $i -lt 30 -and (Test-Path "$app\Post-it.exe"); $i++) { Start-Sleep 1 }  # az eltávolító a háttérben fut tovább
+          if (Test-Path "$app\Post-it.exe") { echo "::error title=Eltávolítás::a program megmaradt"; exit 1 }
+          if ((Get-ItemProperty $run -Name PostIt -ErrorAction SilentlyContinue).PostIt) { echo "::error title=Eltávolítás::az automatikus indítás megmaradt"; exit 1 }
+          if (-not (Test-Path (Join-Path $env:APPDATA "Post-it\notes.json"))) { echo "::error title=Eltávolítás::a cetlik nem maradhattak volna el"; exit 1 }
+          echo "::notice title=Eltávolítás::rendben (a program és az automatikus indítás törölve, a cetlik megmaradtak)"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Post-it-windows
+          path: dist/Post-it-setup.exe

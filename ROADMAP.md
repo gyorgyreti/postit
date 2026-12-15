@@ -6,14 +6,16 @@
 
 1. ~~Szinkron Google-fiókkal~~ – kész (README: „Szinkron Google-fiókkal”). Adatmodell:
    *közös tartalom* (szöveg, kész, `updated`, `by`) és *saját megjelenés* (gépenként; új cetlinél
-   az eredeti gépé a kiinduló érték). A `google_client.json` szándékosan nem kerül a (nyilvános)
-   tárolóba és a telepítőbe sem: gépenként egyszer be kell tölteni (a vezérlőben van rá gomb).
-2. ~~Mac-verzió + Mac-es telepítő~~ – kész (README: „Mac”); a GitHub Actions építi a `.dmg`-t.
-   Hátravan: Apple-aláírás és hitelesítés (Developer ID, évi 99 $) – enélkül első indításkor
-   „Megnyitás mindenképp” kell; feloldáskor/felébredéskor az elrejtett cetlik visszahozása Macen is.
-3. **Windows-telepítő** – ugyanebből a PyInstaller-leírásból (`packaging/postit.spec`) egy
-   Post-it.exe + telepítő (pl. Inno Setup), szintén GitHub Actionsszel. Aláírás nélkül a
-   SmartScreen figyelmeztet.
+   az eredeti gépé a kiinduló érték). Google-fiókonként külön cetlikészlet. A `google_client.json`
+   nem kerül a (nyilvános) tárolóba: a telepítőkbe a GitHub építéskor a `GOOGLE_CLIENT_JSON`
+   titkos beállításból teszi bele; forrásból futtatva a vezérlőben kell betölteni.
+2. ~~Mac-verzió + Mac-es telepítő~~ – kész (README: „Mac”); a GitHub Actions építi a `.dmg`-t
+   (alapból csak Apple Siliconra, Intel-re kézi indítással). Feloldáskor/felébredéskor Macen is
+   visszajönnek az elrejtett cetlik.
+3. ~~Windows-telepítő~~ – kész (README: „Telepítés”): PyInstaller + Inno Setup, GitHub Actions;
+   a build próbatelepítést, -indítást és -eltávolítást is végez.
+- *Elvetve* (fizetős): Apple-aláírás és hitelesítés (Developer ID, évi 99 $), Windows-kódaláírás.
+  Ezért első indításkor Macen „Open Anyway”, Windowson „Futtatás mindenképp” kell.
 
 ## Kisebb fejlesztések
 

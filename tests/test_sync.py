@@ -275,5 +275,14 @@ finally:
 check(open(dst).read() == "uj", "átmeneti zárolás után újrapróbálva sikerül")
 check(ma.ssl_context() is ma.ssl_context(), "TLS-beállítás egyszer készül")
 
+print("16. feloldás / felébredés felismerése (a Mac-es figyelő logikája)")
+rd = ma.ResumeDetector(1000.0, 50.0, False)
+check(not rd.step(1003.0, 53.0, False), "normál futás: nincs esemény")
+check(rd.step(1603.0, 56.0, False), "10 perc alvás (a monoton óra állt): felébredés")
+check(not rd.step(1606.0, 59.0, True), "képernyő zárolása: nincs esemény")
+check(not rd.step(1609.0, 62.0, None), "ismeretlen állapot: nincs esemény, a zárolás megmarad")
+check(rd.step(1612.0, 65.0, False), "feloldás: esemény")
+check(not rd.step(1615.0, 68.0, False), "utána újra csend")
+
 print("\nMinden rendben: %d ellenőrzés" % ok)
 sys.exit(0)

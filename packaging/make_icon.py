@@ -1,4 +1,5 @@
-"""Alkalmazásikon a tálcaikon rajzából: build/icon/*.png, macOS-en build/postit.icns is.
+"""Alkalmazásikon a tálcaikon rajzából: build/postit.iconset/*.png, macOS-en build/postit.icns,
+Windowson build/postit.ico (ehhez Pillow kell: pip install pillow).
 
 Futtatás (a tároló gyökeréből): python packaging/make_icon.py
 """
@@ -25,5 +26,12 @@ ps.UI._tray_pixmap(size=256).save(os.path.join(out, "postit.png"))
 if sys.platform == "darwin":
     subprocess.run(["iconutil", "-c", "icns", iconset, "-o", os.path.join(out, "postit.icns")], check=True)
     print("build/postit.icns kész")
+elif sys.platform == "win32":
+    from PIL import Image
+    big = os.path.join(iconset, "icon_256x256.png")
+    ps.UI._tray_pixmap(size=256).save(big)
+    Image.open(big).save(os.path.join(out, "postit.ico"),
+                         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    print("build/postit.ico kész")
 else:
-    print("PNG-ikonok kész (az .icns-hez macOS kell)")
+    print("PNG-ikonok kész")
